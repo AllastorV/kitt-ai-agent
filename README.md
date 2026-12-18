@@ -218,7 +218,7 @@ Then press **Ctrl+Alt+K** and talk.
 | **Morning brief** | Automatic, first start of the day | Unfinished work, active projects and the one thing to do first. |
 
 > [!TIP]
-> In the series only K.A.R.R. could rewrite himself. Ask K.I.T.T. to modify itself or change its own settings and see who answers.
+> Ask K.I.T.T. to modify itself or change its own settings and see who answers.
 
 ## Drag and drop files
 
