@@ -20,6 +20,21 @@ _WITH_NAME = {
     "badge_click": "{name} numaraya tıklanıyor…",
     "wait_for": "{name} bekleniyor…",
     "expect": "{name} kontrol ediliyor…",
+    "folder_create": "{name} klasörü açılıyor…",
+    "file_find": "Aranıyor: {name}…",
+    "files_copy": "Kopyalanıyor: {name}…",
+    "files_move": "Taşınıyor: {name}…",
+    "window_pair": "Yan yana diziliyor: {name}…",
+    "youtube_search": "YouTube'da aranıyor: {name}…",
+    "youtube_play": "YouTube açılıyor: {name}…",
+    "resolve_import": "Resolve'a alınıyor: {name}…",
+    "resolve_lut": "LUT uygulanıyor: {name}…",
+    "resolve_cut_silence": "Sessizlik kesiliyor: {name}…",
+    "resolve_place": "Klip yerleştiriliyor: {name}…",
+    "ps_open": "Photoshop'ta açılıyor: {name}…",
+    "ps_action": "Aksiyon çalışıyor: {name}…",
+    "media_find": "Klipler inceleniyor: {name}…",
+    "media_transcribe": "Yazıya dökülüyor: {name}…",
 }
 _PLAIN = {
     "window_list": "Pencereler listeleniyor…",
@@ -35,6 +50,14 @@ _PLAIN = {
     "badges_show": "Numaralar gösteriliyor…",
     "badges_hide": "Numaralar gizleniyor…",
     "wait": "Bekleniyor…",
+    "window_grid": "Pencereler diziliyor…",
+    "tabs_open": "Sekmeler açılıyor…",
+    "resolve_timeline": "Zaman çizelgesi oluşturuluyor…",
+    "resolve_render": "Render başlatılıyor…",
+    "ps_export": "Dışa aktarılıyor…",
+    "ps_batch": "Toplu işlem başlıyor…",
+    "jobs_list": "İşlere bakılıyor…",
+    "job_cancel": "İş durduruluyor…",
 }
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import unicodedata
 from dataclasses import dataclass
@@ -19,7 +20,10 @@ SNAPS = {
     "sol_alt": "bottom_left", "bottom_left": "bottom_left",
     "sag_alt": "bottom_right", "bottom_right": "bottom_right",
 }
-WINDOW_ACTIONS = frozenset({"window_focus", "window_min", "window_max", "window_close", "window_snap", "window_list"})
+WINDOW_ACTIONS = frozenset({
+    "window_focus", "window_min", "window_max", "window_close", "window_snap", "window_list", "window_grid", "window_pair",
+})
+MAX_GRID = 9
 
 
 def fold(text: str) -> str:
@@ -62,6 +66,28 @@ def snap_rect(area: tuple[int, int, int, int], where: str) -> tuple[int, int, in
     }[where]
 
 
+def grid_rects(area: tuple[int, int, int, int], count: int) -> list[tuple[int, int, int, int]]:
+    if count <= 0:
+        return []
+    left, top, right, bottom = area
+    cols = math.ceil(math.sqrt(count))
+    rows = math.ceil(count / cols)
+    h = (bottom - top) // rows
+    out = []
+    for index in range(count):
+        row, col = divmod(index, cols)
+        in_row = cols if row < rows - 1 else count - cols * (rows - 1)
+        cw = (right - left) // in_row
+        out.append((left + col * cw, top + row * h, cw, h))
+    return out
+
+
+def split_names(arg: str) -> list[str]:
+    for sep in ("|", ",", ";", " ve ", " and "):
+        arg = arg.replace(sep, "\n")
+    return [p.strip() for p in arg.split("\n") if p.strip()]
+
+
 def find_window(windows: list[WindowInfo], query: str) -> WindowInfo | None:
     q = fold(query).replace(".exe", "")
     if not q:
@@ -99,6 +125,10 @@ class WindowControl:
         if action == "window_list":
             names = [w.title for w in windows[:12]]
             return True, t("Açık pencereler: {names}.", names=", ".join(names)) if names else t("Açık pencere yok.")
+        if action == "window_grid":
+            return self._grid(backend, windows, arg)
+        if action == "window_pair":
+            return self._pair(backend, windows, arg)
         query, where = arg.strip(), ""
         if action == "window_snap":
             parts = arg.strip().rsplit(" ", 1)
@@ -119,6 +149,42 @@ class WindowControl:
         else:
             backend.focus(win.handle)
             backend.move(win.handle, *snap_rect(backend.work_area(win.handle), where))
+        return True, ""
+
+
+    def _place(self, backend: WindowBackend, wins: list[WindowInfo], rects: list[tuple[int, int, int, int]]) -> None:
+        for win, rect in zip(wins, rects):
+            backend.focus(win.handle)
+            backend.move(win.handle, *rect)
+
+    def _grid(self, backend: WindowBackend, windows: list[WindowInfo], arg: str) -> tuple[bool, str]:
+        names = split_names(arg)
+        if names and not (len(names) == 1 and names[0].isdigit()):
+            picked, missing = [], []
+            for name in names:
+                win = find_window([w for w in windows if w not in picked], name)
+                (picked.append(win) if win else missing.append(name))
+            if missing:
+                return False, t("{name} adında açık pencere bulamadım.", name=", ".join(missing))
+        else:
+            limit = int(names[0]) if names else MAX_GRID
+            picked = windows[: max(1, min(limit, MAX_GRID))]
+        picked = picked[:MAX_GRID]
+        if not picked:
+            return False, t("Açık pencere yok.")
+        self._place(backend, picked, grid_rects(backend.work_area(picked[0].handle), len(picked)))
+        return True, t("{n} pencere ızgaraya dizildi.", n=len(picked))
+
+    def _pair(self, backend: WindowBackend, windows: list[WindowInfo], arg: str) -> tuple[bool, str]:
+        names = split_names(arg)
+        if len(names) != 2:
+            return False, t("\"sol pencere | sağ pencere\" biçiminde söyle.")
+        first = find_window(windows, names[0])
+        second = find_window([w for w in windows if w != first], names[1])
+        if first is None or second is None:
+            return False, t("{name} adında açık pencere bulamadım.", name=names[0] if first is None else names[1])
+        area = backend.work_area(first.handle)
+        self._place(backend, [first, second], [snap_rect(area, "left"), snap_rect(area, "right")])
         return True, ""
 
 

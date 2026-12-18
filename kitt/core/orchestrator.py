@@ -16,6 +16,7 @@ from kitt.brain.obsidian import ObsidianContextReader
 from kitt.brain.providers import BrainProvider
 from kitt.config import KittConfig
 from kitt.core.active_window import ActiveWindow, deictic_steps
+from kitt.core.task_inbox import TaskInbox
 from kitt.core.events import EventBus, KittState
 from kitt.core.memory import ConversationLog
 from kitt.core.safety import ApprovalGate, SafetyAction, classify_action, quarantine_name
@@ -77,6 +78,7 @@ class KittOrchestrator:
         search_provider: Callable[[str], str] | None = None,
         active_window: ActiveWindow | None = None,
         quick_handler: Callable[[str], Awaitable[tuple[bool, str] | None]] | None = None,
+        task_inbox: TaskInbox | None = None,
     ) -> None:
         self._cfg = cfg
         self._bus = bus
@@ -95,6 +97,7 @@ class KittOrchestrator:
         self._confirm_handler = confirm_handler
         self._confirm_spoken = _takes(confirm_handler, "spoken")
         self._quick_handler = quick_handler
+        self._inbox = task_inbox
         self._panel_hints = panel_hints
         self._on_steps = on_steps
         self._search_provider = search_provider
@@ -236,6 +239,12 @@ class KittOrchestrator:
                     handled = await self._confirm_handler(cleaned)
             except Exception as exc:
                 _LOG.warning("confirm_handler_failed err=%s", exc)
+        if not handled and self._inbox is not None and not attachments:
+            handled = {
+                "stop": t("Durduruyorum."),
+                "added": t("Plana ekledim, sıradaki adımda dikkate alırım."),
+                "full": t("Şu an yeterince ek talimat var, görev bitince söyle."),
+            }.get(self._inbox.offer(cleaned), "")
         if handled:
             resp = OrchestratorResponse(spoken_text=handled, origin=origin)
         else:

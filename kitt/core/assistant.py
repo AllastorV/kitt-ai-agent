@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from datetime import datetime
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from kitt.core.apps import AppIndex
 from kitt.core.badges import BadgeBoard
@@ -67,6 +68,7 @@ class AssistantActions:
         quick_commands: QuickCommands | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] | None = None,
+        tools: list[Any] | None = None,
     ) -> None:
         self.windows = windows
         self.settings = settings
@@ -93,9 +95,16 @@ class AssistantActions:
         self._words = False
         self._paused = False
         self.missed_target = False
+        self.tools: dict[str, Any] = {}
+        for tool in tools or []:
+            self.add_tool(tool)
+
+    def add_tool(self, tool: Any) -> None:
+        for action in tool.actions:
+            self.tools[action] = tool
 
     def handles(self, action: str) -> bool:
-        return action in ASSISTANT_ACTIONS
+        return action in ASSISTANT_ACTIONS or action in self.tools
 
     async def gate_summary(self, action: str, arg: str) -> str:
         return (await self.gate(action, arg))[0]
@@ -129,6 +138,11 @@ class AssistantActions:
             return self.settings.describe(action), False
         if action == "badge_click":
             return await self._badge_gate(arg)
+        if action in self.tools:
+            summary = await asyncio.to_thread(self.tools[action].describe, action, arg)
+            if summary and judge(UNKNOWN, self.level(), self._words).ask:
+                return summary, False
+            return "", False
         if action == "ui_click":
             control = await self.ui.find(arg) if self.ui.available else None
             if control is None:
@@ -282,6 +296,11 @@ class AssistantActions:
                 return await self._ui(action, arg)
             if action in FLOW_ACTIONS:
                 return await self._flow(action, arg)
+            if action in self.tools:
+                run = self.tools[action].run
+                if inspect.iscoroutinefunction(run):
+                    return await run(action, arg)
+                return await asyncio.to_thread(run, action, arg)
         except Exception as exc:
             _LOG.warning("assistant_action_failed action=%s err=%s", action, exc)
             return False, t("Komut çalışmadı.")

@@ -62,6 +62,8 @@ _CLICK = r"tikla(?:r|yin|yiver|yabilir)?"
 _PUSH = r"bas(?:ar|in|iver|abilir)?"
 _MORE = re.compile(r"^(?:biraz daha|bir tik daha|daha|devam|a bit more|a little more|more|scroll (?:a )?(?:bit|little) more|keep going)$")
 _SHOW = re.compile(r"^(?:numaralari|numaralar|numara) goster\w*$|^show (?:the )?numbers$")
+_GRID = re.compile(r"^(?:tum |butun )?pencereleri (?:esit )?(?:diz|izgara yap|yerlestir|bol)\w*$|^(?:tile|arrange) (?:all )?(?:the )?windows$")
+_JOBS = re.compile(r"^(?:arka ?planda )?(?:neler|ne) (?:calisiyor|suruyor)$|^(?:is|isler)(?:in)? durumu$|^what(?:'s| is) running$")
 _HIDE = re.compile(r"^numara(?:lari|lar)? (?:gizle|kapat|kaldir)\w*$|^hide (?:the )?numbers$")
 _PICK = (
     re.compile(rf"^(\w+?) ?(?:numara\w* )?(?:ya |ye |a |e )?(?:{_CLICK}|{_PUSH})$"),
@@ -161,6 +163,10 @@ class QuickCommands:
                 return QuickMatch([("key_combo", combo)])
         if _SHOW.match(phrase):
             return QuickMatch([("badges_show", "")])
+        if _GRID.match(phrase):
+            return QuickMatch([("window_grid", "")])
+        if _JOBS.match(phrase):
+            return QuickMatch([("jobs_list", "")])
         if _HIDE.match(phrase):
             return QuickMatch([("badges_hide", "")])
         for pattern in _PICK:

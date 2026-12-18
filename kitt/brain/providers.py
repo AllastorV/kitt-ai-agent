@@ -108,6 +108,24 @@ _SHARED_RULES = (
     "(arg: down, up, left ya da right). ARAYÜZ: ui_click (arg: düğme, sekme ya da menü adı; ekran görüntüsü almadan "
     "pencerenin arayüz ağacından bulur ve basar), badges_show (pencere öğelerini numaralar), badges_hide, badge_click "
     "(arg: numara). Bir düğmeye basmak için önce ui_click kullanırsın; bulamazsan screen_look ve mouse_click'e geçersin. "
+    "PENCERE DÜZENİ: window_grid (arg: boş, pencere sayısı ya da \"chrome, spotify, discord\" gibi adlar; pencereleri "
+    "ekrana eşit ızgara olarak dizer), window_pair (arg: \"sol pencere | sağ pencere\"). "
+    "DOSYA: folder_create (arg: klasör; \"Masaüstü/LUTlar\" gibi, kök verilmezse Masaüstü), file_find (arg: ad ya da "
+    "*.cube gibi uzantı, isteğe bağlı \"| klasör\"), files_copy ve files_move (arg: \"ad ya da *.uzantı -> hedef klasör\"; "
+    "son bulunanlar için \"son -> hedef\"). Silme komutu yoktur. "
+    "TARAYICI: tabs_open (arg: \"adres; adres\" ya da \"5 | adres\"), youtube_search (arg: arama), youtube_play "
+    "(arg: \"arama | adet\"; ilk videoları ayrı sekmelerde açar). "
+    "DAVINCI RESOLVE (açık projede, tıklamadan API ile): resolve_import (arg: dosya, klasör, *.uzantı ya da son), "
+    "resolve_timeline (arg: zaman çizelgesi adı; açık klasördeki kliplerden), resolve_lut (arg: LUT adı ya da yolu; açık "
+    "çizelgede 1. videodaki kliplere), resolve_render (arg: \"render ayarı adı | çıkış klasörü\", ikisi de boş olabilir; "
+    "arka planda sürer), resolve_cut_silence (arg: klip adı; sessizlikleri çıkarıp yeni çizelge açar), resolve_place "
+    "(arg: \"klip | cümle\"; ana kliptaki konuşmada cümleyi bulur, klibi 2. videoda oraya koyar). "
+    "PHOTOSHOP: ps_open (arg: dosya), ps_action (arg: \"set | aksiyon\"), ps_export (arg: yeni .jpg ya da .png yolu), "
+    "ps_batch (arg: \"klasör | set | aksiyon | çıkış klasörü\"). "
+    "MEDYA: media_find (arg: \"klasör | aranan şey\"; videolardan kare alıp içeriğe göre klip bulur, sonra son ile "
+    "kullanılabilir), media_transcribe (arg: video ya da ses dosyası; yanına .srt yazar). "
+    "ARKA PLAN: render, toplu işlem, kesim, yazıya dökme ve klip arama arka planda sürer; kullanıcı bu sırada başka komut "
+    "verebilir, iş bitince KITT haber verir. jobs_list çalışan işleri söyler, job_cancel (arg: iş adı) durdurur. "
     "Ödeme, silme, gönderme ve çalıştırma gibi önemli adımlar onay ister; ödeme, silme ve çalıştırma için sesli evet "
     "yetmez, kullanıcı yazarak ya da Ctrl+Enter ile onaylar. Tıklama sonrası ekranda değişiklik olmazsa kalan adımlar "
     "durur. "
@@ -236,6 +254,25 @@ _SHARED_RULES_EN = (
     "(arg: down, up, left or right). UI: ui_click (arg: button, tab or menu name; finds and presses it from the window's "
     "accessibility tree without a screenshot), badges_show (numbers the window's elements), badges_hide, badge_click (arg: "
     "number). To press a button use ui_click first; if it is not found, fall back to screen_look and mouse_click. "
+    "WINDOW LAYOUT: window_grid (arg: empty, a window count, or names like \"chrome, spotify, discord\"; tiles the "
+    "windows in an even grid), window_pair (arg: \"left window | right window\"). "
+    "FILES: folder_create (arg: folder such as \"Desktop/LUTs\"; Desktop when no root is given), file_find (arg: name or an "
+    "extension like *.cube, optionally \"| folder\"), files_copy and files_move (arg: \"name or *.ext -> target folder\"; "
+    "\"last -> target\" for the last found files). There is no delete command. "
+    "BROWSER: tabs_open (arg: \"url; url\" or \"5 | url\"), youtube_search (arg: query), youtube_play (arg: \"query | "
+    "count\"; opens the first videos in separate tabs). "
+    "DAVINCI RESOLVE (in the open project, through its API instead of clicking): resolve_import (arg: file, folder, *.ext "
+    "or last), resolve_timeline (arg: timeline name; from the clips in the open bin), resolve_lut (arg: LUT name or path; "
+    "applies to the clips on video track 1), resolve_render (arg: \"render preset | output folder\", both may be empty; "
+    "runs in the background), resolve_cut_silence (arg: clip name; removes silences into a new timeline), resolve_place "
+    "(arg: \"clip | sentence\"; finds the sentence in the main clip's speech and puts the clip there on video track 2). "
+    "PHOTOSHOP: ps_open (arg: file), ps_action (arg: \"set | action\"), ps_export (arg: new .jpg or .png path), ps_batch "
+    "(arg: \"folder | set | action | output folder\"). "
+    "MEDIA: media_find (arg: \"folder | what to find\"; grabs frames from the videos and finds clips by content, usable "
+    "afterwards as last), media_transcribe (arg: video or audio file; writes an .srt next to it). "
+    "BACKGROUND: renders, batches, cuts, transcriptions and clip searches run in the background; the user can give other "
+    "commands meanwhile and K.I.T.T. tells them when a job ends. jobs_list lists running jobs, job_cancel (arg: job name) "
+    "stops one. "
     "Important steps such as paying, deleting, sending and running ask first; for paying, deleting and running a spoken "
     "yes is not enough, the user confirms in writing or with Ctrl+Enter. If nothing changes on screen after a click, the "
     "remaining steps stop. "
@@ -853,7 +890,7 @@ def read_ollama_stream(lines) -> str:
 FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1")
 API_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 API_EFFORTS = ("low", "medium", "high")
-MAX_TOOL_ROUNDS = 8
+MAX_TOOL_ROUNDS = 40
 CONFIRM_PREFIX = "needs_confirmation: "
 BRAIN_TOOLS = [
     {
@@ -879,12 +916,22 @@ BRAIN_TOOLS = [
 _TOOL_RULE = (
     "ARAÇLAR: run_action, list_windows ve look_screen araçların var. Sistem işlerini run_action ile hemen yaparsın, "
     "sonucu görüp gerekirse sıradaki adımı seçersin. İş bitince yalnız JSON yanıt verirsin; araçla yaptığın komutu "
-    "system ya da steps içinde tekrar vermezsin. Onay bekleyen bir komutun sonucu soru metniyse onu kullanıcıya iletirsin."
+    "system ya da steps içinde tekrar vermezsin. Onay bekleyen bir komutun sonucu soru metniyse onu kullanıcıya iletirsin. "
+    "GÖREV MODU: uzun bir iş istenirse (bir projeyi kur, klipleri bul, kes, renk ver ve çıkar gibi) 40 adıma kadar "
+    "çalışırsın: önce kısa bir plan kurarsın, her adımı yapar, sonucunu okur, ekranla ilgili adımlardan sonra gerekirse "
+    "look_screen ile doğrularsın. Arayüzde tıklamak yerine varsa dosya, Resolve, Photoshop ve tarayıcı komutlarını "
+    "seçersin. Kullanıcı görev sürerken bir şey eklerse \"Kullanıcı görev sürerken ekledi\" satırıyla gelir; işi bırakmaz, "
+    "planına katarsın. Bir adım başarısız olursa başka bir yol dener, iki denemede olmazsa durup nedenini söylersin."
 )
 _TOOL_RULE_EN = (
     "TOOLS: you have run_action, list_windows and look_screen. Do system jobs at once with run_action, check the result "
     "and pick the next step if needed. When done, answer only with JSON; never repeat a command you ran with a tool in "
-    "system or steps. If a command's result is a confirmation question, pass it to the user."
+    "system or steps. If a command's result is a confirmation question, pass it to the user. "
+    "TASK MODE: for a long job (set up a project, find the clips, cut, grade and export) you may work up to 40 steps: make "
+    "a short plan, do each step, read its result, and after screen steps check with look_screen when needed. Prefer the "
+    "file, Resolve, Photoshop and browser commands to clicking the UI. If the user adds something while you work it "
+    "arrives as a \"User added during the task\" line; do not drop the job, fold it into the plan. If a step fails try "
+    "another way, and after two failed tries stop and say why."
 )
 
 
@@ -897,6 +944,7 @@ class AnthropicBrain(BrainProvider):
         self.tool_runner = None
         self.stop_check = lambda: False
         self.tool_scope = contextlib.nullcontext
+        self.inbox = None
 
     def _tools_on(self) -> bool:
         return bool(getattr(self._cfg, "api_tools", False)) and self.tool_runner is not None
@@ -979,6 +1027,8 @@ class AnthropicBrain(BrainProvider):
                     break
                 if not scoped:
                     scope.enter_context(self.tool_scope())
+                    if self.inbox is not None:
+                        scope.enter_context(self.inbox.running())
                     scoped = True
                 results = []
                 for block in resp.content:
@@ -994,6 +1044,9 @@ class AnthropicBrain(BrainProvider):
                     results.append({"type": "tool_result", "tool_use_id": block.id, "content": content})
                 if self.stop_check():
                     return BrainDecision(kind="direct_reply", spoken_reply=t("Durdurdum."))
+                notes = self.inbox.drain() if self.inbox is not None else []
+                if notes:
+                    results.append({"type": "text", "text": t("Kullanıcı görev sürerken ekledi: {notes}", notes=" | ".join(notes))})
                 kwargs["messages"] = [
                     *kwargs["messages"],
                     {"role": "assistant", "content": resp.content},

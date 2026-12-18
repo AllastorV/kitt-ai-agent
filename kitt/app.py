@@ -36,6 +36,12 @@ from kitt.core.esc_watch import EscWatcher
 from kitt.core.input_guard import InputGuard, KeyCounter, Win32Probe
 from kitt.core.ui_tree import UiReader, default_tree
 from kitt.core.verify import ClickCheck
+from kitt.core.app_api import PhotoshopTool, ResolveTool
+from kitt.core.browser import BrowserTool
+from kitt.core.file_tools import FileTools
+from kitt.core.jobs import JobBoard
+from kitt.core.media import MediaFinder, MediaTool
+from kitt.core.task_inbox import TaskInbox
 from kitt.core.step_labels import step_label
 from kitt.core.screen_control import ScreenControl, Win32Input
 from kitt.core.windows import WindowControl
@@ -172,6 +178,9 @@ class KittApplication:
             on_point=self._point_overlay,
             point_delay=POINTER_LEAD_S,
         )
+        self.inbox = TaskInbox(on_stop=self.control.cancel)
+        self.jobs = JobBoard(on_done=self._notify)
+        self.files = FileTools()
         self.assistant = AssistantActions(
             windows=WindowControl(),
             settings=PcSettings(),
@@ -188,6 +197,14 @@ class KittApplication:
             guard=InputGuard(Win32Probe(self._keys) if sys.platform == "win32" else None),
             badges=BadgeBoard(on_marks=self._show_marks),
             check=ClickCheck(),
+            tools=[
+                self.files,
+                self.jobs,
+                BrowserTool(self._open_target),
+                ResolveTool(self.files, self.jobs, segments=self.stt.segments),
+                PhotoshopTool(self.files, self.jobs),
+                MediaTool(self.files, self.jobs, MediaFinder(lambda path, q: self._look_at(Path(path), q)), self.stt.segments),
+            ],
         )
         self.assistant.runner = self._run_system_action
         self.assistant.confirm.listeners.append(self._sync_esc)
@@ -221,6 +238,7 @@ class KittApplication:
             on_steps=self.assistant.run_sequence,
             active_window=self.active_window,
             quick_handler=self.assistant.quick,
+            task_inbox=self.inbox,
         )
         self.telegram = TelegramChannel(
             cfg=self.cfg,
@@ -307,8 +325,9 @@ class KittApplication:
     def _attach_brain_tools(self, brain) -> None:
         if isinstance(brain, AnthropicBrain):
             brain.tool_runner = self._brain_tool
-            brain.stop_check = lambda: self.control.cancelled
+            brain.stop_check = lambda: self.control.cancelled or self.inbox.stopped
             brain.tool_scope = self.control.holding
+            brain.inbox = self.inbox
 
     def _persona(self) -> str:
         orchestrator = getattr(self, "orchestrator", None)
@@ -1162,7 +1181,7 @@ class KittApplication:
             self._orb.show()
         self._gui = _GuiCall()
         self._sync_pet(self.cfg)
-        self._hud = HudManager(self.bus, self.agents.list_tasks)
+        self._hud = HudManager(self.bus, lambda: [*self.agents.list_tasks(), *self.jobs.records()])
         self._hud.vault = self.cfg.obsidian_vault_path
         self._hud.on_timer_done = self._on_timer_done
         self._hud.on_calendar_delete = lambda event_id: self._schedule(self._confirm_calendar_delete(event_id))

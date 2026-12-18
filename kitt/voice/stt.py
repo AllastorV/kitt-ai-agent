@@ -14,6 +14,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from kitt.core.media import Segment, parse_srt
 from kitt.voice.vad import is_hallucination
 from kitt.core.i18n import language as current_language
 from kitt.core.naming import user_name
@@ -333,6 +334,21 @@ class LocalWhisperSTT:
             )
             return " ".join(line.strip() for line in proc.stdout.splitlines() if line.strip())
         return self._run_faster_whisper(wav_path, language)
+
+    def segments(self, media_path: Path, language: str | None = None) -> list[Segment]:
+        language = language or current_language()
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = self._to_wav16k(Path(media_path), Path(tmp) / "media.wav")
+            if self._uses_cli() and self._engine != "faster-whisper":
+                out = Path(tmp) / "media"
+                subprocess.run(
+                    [str(self._cli), "-m", str(self._model), "-f", str(wav_path), "-l", language, "-osrt", "-of", str(out), "--no-prints"],
+                    check=True, capture_output=True, timeout=SUBPROCESS_TIMEOUT_S * 20, creationflags=_NO_WINDOW,
+                )
+                srt = out.with_suffix(".srt")
+                return parse_srt(srt.read_text("utf-8", "replace")) if srt.exists() else []
+            found, _ = self._fw().transcribe(str(wav_path), language=language, vad_filter=True)
+            return [Segment(seg.start, seg.end, seg.text.strip()) for seg in found if seg.text.strip()]
 
     def transcribe_file(self, audio_path: Path, language: str | None = None) -> str:
         language = language or current_language()
