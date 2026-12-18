@@ -20,10 +20,13 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
-    QTabWidget,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -41,23 +44,39 @@ QDialog {
     font-family: "Segoe UI";
     font-size: 12px;
 }
-QTabWidget::pane {
+QListWidget#settingsNav {
+    background-color: #0D0F13;
     border: 1px solid #262B34;
-    background-color: #161920;
-    padding: 10px;
+    outline: none;
+    padding: 4px 0;
 }
-QTabBar::tab {
-    background-color: #111317;
+QListWidget#settingsNav::item {
     color: #8A93A2;
-    border: 1px solid #262B34;
-    border-bottom: none;
-    padding: 7px 14px;
-    margin-right: 2px;
+    padding: 8px 12px;
+    border-left: 2px solid transparent;
 }
-QTabBar::tab:selected {
+QListWidget#settingsNav::item:hover {
+    color: #DCE1E8;
     background-color: #161920;
+}
+QListWidget#settingsNav::item:selected {
     color: #F0F3F8;
-    border-top: 2px solid #C41E28;
+    background-color: #161920;
+    border-left: 2px solid #C41E28;
+}
+QStackedWidget, QScrollArea, QScrollArea > QWidget > QWidget {
+    background-color: #111317;
+}
+QScrollBar:vertical {
+    background: #0D0F13;
+    width: 8px;
+}
+QScrollBar::handle:vertical {
+    background: #2B313C;
+    min-height: 24px;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0;
 }
 QLineEdit, QComboBox, QSpinBox {
     background-color: #0D0F13;
@@ -122,7 +141,7 @@ class SettingsDialog(QDialog):
         self._cfg = cfg
         self._on_saved = on_saved
         self.setWindowTitle(t("K.I.T.T. — Sistem Ayarları"))
-        self.setMinimumWidth(520)
+        self.setMinimumSize(720, 520)
         check = (Path(__file__).parent / "check.svg").as_posix()
         self.setStyleSheet(_HARDWARE_QSS + f"QCheckBox::indicator:checked {{ image: url({check}); }}")
 
@@ -142,11 +161,19 @@ class SettingsDialog(QDialog):
         )
         root.addWidget(scanner)
 
-        tabs = QTabWidget()
-        root.addWidget(tabs)
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        self._nav = QListWidget()
+        self._nav.setObjectName("settingsNav")
+        self._nav.setFixedWidth(160)
+        self._stack = QStackedWidget()
+        self._nav.currentRowChanged.connect(self._stack.setCurrentIndex)
+        body.addWidget(self._nav)
+        body.addWidget(self._stack, 1)
+        root.addLayout(body, 1)
 
-        tab_general, v_general = self._page()
-        f_basic = self._group(v_general, None)
+        page, v = self._page()
+        f_basic = self._group(v, None)
         self._cmb_lang = QComboBox()
         for key, label in LANGUAGES.items():
             self._cmb_lang.addItem(label, key)
@@ -154,28 +181,20 @@ class SettingsDialog(QDialog):
         self._cmb_lang.setToolTip(t("Yeniden başlatınca menülere de uygulanır"))
         self._txt_user = QLineEdit(cfg.user_name)
         self._txt_user.setPlaceholderText(t("Boş bırakılırsa adla hitap etmez"))
-        self._chk_brief = QCheckBox(t("Günün ilk açılışında sabah özeti ver"))
-        self._chk_brief.setChecked(cfg.morning_brief_enabled)
         self._chk_cap = QCheckBox(t("Söylediklerini ve yanıtları ekranın üstünde göster"))
         self._chk_cap.setChecked(cfg.captions_enabled)
         f_basic.addRow(t("Dil / Language:"), self._cmb_lang)
         f_basic.addRow(t("Hitap Adı:"), self._txt_user)
-        self._txt_brief_time = QLineEdit(cfg.morning_brief_time)
-        self._txt_brief_time.setPlaceholderText(t("SS:DD, boşsa günün ilk açılışında"))
-        self._spn_meeting = QSpinBox()
-        self._spn_meeting.setRange(0, 60)
-        self._spn_meeting.setSuffix(t(" dk"))
-        self._spn_meeting.setSpecialValueText(t("Kapalı"))
-        self._spn_meeting.setValue(int(cfg.meeting_reminder_minutes))
-        self._chk_wake = QCheckBox(t("\"KITT\" deyince dinlemeye başla (yerel, sürekli mikrofon)"))
-        self._chk_wake.setChecked(cfg.wake_word_enabled)
-        f_basic.addRow("", self._chk_brief)
-        f_basic.addRow(t("Sabah Özeti Saati:"), self._txt_brief_time)
-        f_basic.addRow(t("Toplantı Uyarısı:"), self._spn_meeting)
         f_basic.addRow("", self._chk_cap)
-        f_basic.addRow("", self._chk_wake)
+        f_keys = self._group(v, t("Kısayollar"))
+        self._txt_hotkey = QLineEdit(cfg.hotkey)
+        self._txt_screen_hotkey = QLineEdit(cfg.screen_hotkey)
+        f_keys.addRow(t("Mikrofon:"), self._txt_hotkey)
+        f_keys.addRow(t("Ekrana Bak:"), self._txt_screen_hotkey)
+        self._add_page(t("Genel"), page)
 
-        f_voice = self._group(v_general, t("Ses"))
+        page, v = self._page()
+        f_speak = self._group(v, t("Konuşma"))
         ref_row = QHBoxLayout()
         self._txt_ref = QLineEdit(cfg.voice_ref_path)
         self._txt_ref.setPlaceholderText(t("Klonlanacak sesin .wav dosyası (boşsa modelin varsayılan sesi)"))
@@ -185,11 +204,18 @@ class SettingsDialog(QDialog):
         ref_row.addWidget(btn_browse)
         self._chk_fx = QCheckBox(t("K.I.T.T. robotik/glitch ses filtresi"))
         self._chk_fx.setChecked(cfg.voice_fx_enabled)
-        f_voice.addRow(t("Referans Ses (WAV):"), ref_row)
-        f_voice.addRow("", self._chk_fx)
         self._chk_silent = QCheckBox(t("Sessiz mod: sesli yanıt yok, sadece yazı"))
         self._chk_silent.setChecked(cfg.silent_mode)
-        f_voice.addRow("", self._chk_silent)
+        self._spn_tts_keep = QSpinBox()
+        self._spn_tts_keep.setRange(0, 240)
+        self._spn_tts_keep.setSuffix(t(" dk"))
+        self._spn_tts_keep.setSpecialValueText(t("Hep açık"))
+        self._spn_tts_keep.setValue(int(round(float(cfg.tts_keep_loaded_minutes))))
+        f_speak.addRow("", self._chk_silent)
+        f_speak.addRow(t("Referans Ses (WAV):"), ref_row)
+        f_speak.addRow("", self._chk_fx)
+        f_speak.addRow(t("Ses Modelini Açık Tut:"), self._spn_tts_keep)
+        f_listen = self._group(v, t("Dinleme"))
         self._cmb_stt = self._choice(
             cfg.stt_engine,
             [
@@ -199,51 +225,38 @@ class SettingsDialog(QDialog):
                 ("faster-whisper", "faster-whisper"),
             ],
         )
-        self._spn_tts_keep = QSpinBox()
-        self._spn_tts_keep.setRange(0, 240)
-        self._spn_tts_keep.setSuffix(t(" dk"))
-        self._spn_tts_keep.setSpecialValueText(t("Hep açık"))
-        self._spn_tts_keep.setValue(int(round(float(cfg.tts_keep_loaded_minutes))))
-        f_voice.addRow(t("Konuşma Tanıma:"), self._cmb_stt)
-        f_voice.addRow(t("Ses Modelini Açık Tut:"), self._spn_tts_keep)
+        self._chk_wake = QCheckBox(t("\"KITT\" deyince dinlemeye başla (yerel, sürekli mikrofon)"))
+        self._chk_wake.setChecked(cfg.wake_word_enabled)
+        f_listen.addRow(t("Konuşma Tanıma:"), self._cmb_stt)
+        f_listen.addRow("", self._chk_wake)
+        self._add_page(t("Ses"), page)
 
-        f_keys = self._group(v_general, t("Kısayollar"))
-        self._txt_hotkey = QLineEdit(cfg.hotkey)
-        self._txt_screen_hotkey = QLineEdit(cfg.screen_hotkey)
-        f_keys.addRow(t("Mikrofon:"), self._txt_hotkey)
-        f_keys.addRow(t("Ekrana Bak:"), self._txt_screen_hotkey)
-        v_general.addStretch(1)
-        tabs.addTab(tab_general, t("Genel"))
+        page, v = self._page()
+        f_brief = self._group(v, t("Sabah Özeti"))
+        self._chk_brief = QCheckBox(t("Günün ilk açılışında sabah özeti ver"))
+        self._chk_brief.setChecked(cfg.morning_brief_enabled)
+        self._txt_brief_time = QLineEdit(cfg.morning_brief_time)
+        self._txt_brief_time.setPlaceholderText(t("SS:DD, boşsa günün ilk açılışında"))
+        f_brief.addRow(self._chk_brief)
+        brief_rows = [self._row(f_brief, t("Sabah Özeti Saati:"), self._txt_brief_time)]
+        self._bind(self._chk_brief, f_brief, brief_rows)
+        f_notice = self._group(v, t("Hatırlatmalar"))
+        self._spn_meeting = QSpinBox()
+        self._spn_meeting.setRange(0, 60)
+        self._spn_meeting.setSuffix(t(" dk"))
+        self._spn_meeting.setSpecialValueText(t("Kapalı"))
+        self._spn_meeting.setValue(int(cfg.meeting_reminder_minutes))
+        f_notice.addRow(t("Toplantı Uyarısı:"), self._spn_meeting)
+        self._add_page(t("Asistan"), page)
 
-        tab_brain, v_brain = self._page()
-        f_brain = self._group(v_brain, None)
+        page, v = self._page()
+        f_brain = self._group(v, None)
         self._cmb_brain = QComboBox()
         self._cmb_brain.addItems(["antigravity", "claude", "anthropic", "codex", "ollama"])
         self._cmb_brain.setCurrentText(cfg.manager_brain)
-        agents_row = QHBoxLayout()
-        self._chk_agy = QCheckBox("Antigravity")
-        self._chk_agy.setChecked(cfg.enabled_agents.get("antigravity", True))
-        self._chk_claude = QCheckBox("Claude Code")
-        self._chk_claude.setChecked(cfg.enabled_agents.get("claude", True))
-        self._chk_codex = QCheckBox("Codex")
-        self._chk_codex.setChecked(cfg.enabled_agents.get("codex", False))
-        for chk in (self._chk_agy, self._chk_claude, self._chk_codex):
-            agents_row.addWidget(chk)
-        agents_row.addStretch(1)
-        self._txt_agy_model = QLineEdit(cfg.antigravity_model)
-        self._chk_agy.toggled.connect(self._txt_agy_model.setEnabled)
-        self._txt_agy_model.setEnabled(self._chk_agy.isChecked())
-        self._spn_conc = QSpinBox()
-        self._spn_conc.setRange(1, 4)
-        self._spn_conc.setValue(int(cfg.max_concurrent_agents))
-        self._txt_vault = QLineEdit(cfg.obsidian_vault_path)
         f_brain.addRow(t("Yönetici Beyin:"), self._cmb_brain)
-        f_brain.addRow(t("Bağlı Ajanlar:"), agents_row)
-        f_brain.addRow(t("Antigravity Modeli:"), self._txt_agy_model)
-        f_brain.addRow(t("Eşzamanlı Ajan Limiti:"), self._spn_conc)
-        f_brain.addRow(t("Obsidian Vault:"), self._txt_vault)
 
-        f_speed = self._group(v_brain, t("Hız"))
+        f_speed = self._group(v, t("Hız"))
         self._chk_persist = QCheckBox(t("Beyni açık tut (daha hızlı yanıt)"))
         self._chk_persist.setChecked(cfg.brain_persistent)
         self._cmb_claude_model = self._choice(
@@ -286,11 +299,36 @@ class SettingsDialog(QDialog):
 
         self._cmb_brain.currentTextChanged.connect(_brain_rows)
         _brain_rows(self._cmb_brain.currentText())
-        v_brain.addStretch(1)
-        tabs.addTab(tab_brain, t("Beyin"))
+        self._add_page(t("Beyin"), page)
 
-        tab_links, v_links = self._page()
-        f_tg = self._group(v_links, "Telegram")
+        page, v = self._page()
+        f_agents = self._group(v, None)
+        agents_row = QHBoxLayout()
+        self._chk_agy = QCheckBox("Antigravity")
+        self._chk_agy.setChecked(cfg.enabled_agents.get("antigravity", True))
+        self._chk_claude = QCheckBox("Claude Code")
+        self._chk_claude.setChecked(cfg.enabled_agents.get("claude", True))
+        self._chk_codex = QCheckBox("Codex")
+        self._chk_codex.setChecked(cfg.enabled_agents.get("codex", False))
+        for chk in (self._chk_agy, self._chk_claude, self._chk_codex):
+            agents_row.addWidget(chk)
+        agents_row.addStretch(1)
+        self._txt_agy_model = QLineEdit(cfg.antigravity_model)
+        self._chk_agy.toggled.connect(self._txt_agy_model.setEnabled)
+        self._txt_agy_model.setEnabled(self._chk_agy.isChecked())
+        self._spn_conc = QSpinBox()
+        self._spn_conc.setRange(1, 4)
+        self._spn_conc.setValue(int(cfg.max_concurrent_agents))
+        f_agents.addRow(t("Bağlı Ajanlar:"), agents_row)
+        f_agents.addRow(t("Antigravity Modeli:"), self._txt_agy_model)
+        f_agents.addRow(t("Eşzamanlı Ajan Limiti:"), self._spn_conc)
+        f_notes = self._group(v, t("Notlar"))
+        self._txt_vault = QLineEdit(cfg.obsidian_vault_path)
+        f_notes.addRow(t("Obsidian Vault:"), self._txt_vault)
+        self._add_page(t("Ajanlar"), page)
+
+        page, v = self._page()
+        f_tg = self._group(v, None)
         self._txt_token = QLineEdit(cfg.telegram_token)
         self._txt_token.setEchoMode(QLineEdit.EchoMode.Password)
         self._txt_uid = QLineEdit(str(cfg.allowed_user_id or ""))
@@ -299,8 +337,10 @@ class SettingsDialog(QDialog):
         f_tg.addRow("Bot Token:", self._txt_token)
         f_tg.addRow(t("İzinli User ID:"), self._txt_uid)
         f_tg.addRow("", self._chk_tg_voice)
+        self._add_page("Telegram", page)
 
-        f_cal = self._group(v_links, t("Google Takvim"))
+        page, v = self._page()
+        f_cal = self._group(v, None)
         cal_row = QHBoxLayout()
         self._txt_gclient = QLineEdit(cfg.google_client_path)
         self._txt_gclient.setPlaceholderText(t("Google Cloud'dan indirilen OAuth istemci .json dosyası"))
@@ -321,7 +361,12 @@ class SettingsDialog(QDialog):
         f_cal.addRow(t("İstemci Dosyası:"), cal_row)
         f_cal.addRow(t("Takvim Kimliği:"), self._txt_gcal_id)
         f_cal.addRow(t("Durum:"), conn_row)
-        f_ha = self._group(v_links, "Home Assistant")
+        self._add_page(t("Google Takvim"), page)
+        self._sig_calendar.connect(self._on_calendar_result)
+        self._refresh_calendar_status()
+
+        page, v = self._page()
+        f_ha = self._group(v, None)
         self._txt_ha_url = QLineEdit(cfg.ha_url)
         self._txt_ha_url.setPlaceholderText("http://homeassistant.local:8123")
         self._txt_ha_token = QLineEdit(cfg.ha_token)
@@ -329,13 +374,10 @@ class SettingsDialog(QDialog):
         self._txt_ha_token.setPlaceholderText(t("Uzun ömürlü erişim token'ı"))
         f_ha.addRow(t("Adres:"), self._txt_ha_url)
         f_ha.addRow("Token:", self._txt_ha_token)
-        v_links.addStretch(1)
-        tabs.addTab(tab_links, t("Bağlantılar"))
-        self._sig_calendar.connect(self._on_calendar_result)
-        self._refresh_calendar_status()
+        self._add_page("Home Assistant", page)
 
-        tab_look, v_look = self._page()
-        f_orb = self._group(v_look, "Orb")
+        page, v = self._page()
+        f_orb = self._group(v, "Orb")
         self._chk_orb_vis = QCheckBox(t("Masaüstünde Orb görünür"))
         self._chk_orb_vis.setChecked(cfg.orb_visible)
         self._chk_orb_top = QCheckBox(t("Her zaman üstte"))
@@ -348,7 +390,7 @@ class SettingsDialog(QDialog):
         orb_row.addStretch(1)
         f_orb.addRow(orb_row)
 
-        f_pet = self._group(v_look, t("Arabalar"))
+        f_pet = self._group(v, t("Arabalar"))
         self._chk_pet = QCheckBox(t("Görev çubuğunda K.I.T.T. ve K.A.R.R. arabaları"))
         self._chk_pet.setChecked(cfg.pet_enabled)
         self._cmb_pet_mode = self._choice(cfg.pet_mode, (("İkisi (kavga eder)", "ikisi"), ("O anki kişiliğe göre tek araba", "persona"), ("Yalnız K.I.T.T.", "kitt"), ("Yalnız K.A.R.R.", "karr")))
@@ -366,7 +408,10 @@ class SettingsDialog(QDialog):
         ]
         self._bind(self._chk_pet, f_pet, pet_rows)
 
-        f_rgb = self._group(v_look, t("Kasa Işığı (OpenRGB)"))
+        self._add_page(t("Görünüm"), page)
+
+        page, v = self._page()
+        f_rgb = self._group(v, None)
         self._chk_rgb = QCheckBox(t("OpenRGB kasa ışığı senkronu"))
         self._chk_rgb.setChecked(cfg.openrgb_enabled)
         server_row = QHBoxLayout()
@@ -409,8 +454,7 @@ class SettingsDialog(QDialog):
         self._cmb_party_rgb.currentIndexChanged.connect(self._sync_rgb)
         self._sync_rgb()
         self._sync_party_range(*self._rng_party.values())
-        v_look.addStretch(1)
-        tabs.addTab(tab_look, t("Görünüm"))
+        self._add_page(t("Kasa Işığı"), page)
 
         tab_rules = QWidget()
         v_rules = QVBoxLayout(tab_rules)
@@ -426,7 +470,8 @@ class SettingsDialog(QDialog):
         v_rules.addWidget(QLabel(t("Senin kuralların (rules.md):")))
         v_rules.addWidget(self._txt_rules, 1)
         v_rules.addWidget(btn_rules_reset)
-        tabs.addTab(tab_rules, t("Kurallar"))
+        self._add_page(t("Kurallar"), tab_rules, scroll=False)
+        self._nav.setCurrentRow(0)
 
         actions = QHBoxLayout()
         actions.addStretch(1)
@@ -442,9 +487,20 @@ class SettingsDialog(QDialog):
     def _page(self) -> tuple[QWidget, QVBoxLayout]:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setContentsMargins(0, 0, 6, 0)
         lay.setSpacing(10)
         return page, lay
+
+    def _add_page(self, title: str, page: QWidget, scroll: bool = True) -> None:
+        if scroll:
+            page.layout().addStretch(1)
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            area.setFrameShape(QFrame.Shape.NoFrame)
+            area.setWidget(page)
+            page = area
+        self._stack.addWidget(page)
+        self._nav.addItem(QListWidgetItem(title))
 
     def _group(self, parent: QVBoxLayout, title: str | None) -> QFormLayout:
         box = QGroupBox(title or "")

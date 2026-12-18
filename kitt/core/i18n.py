@@ -431,4 +431,12 @@ EN: dict[str, str] = {
     "değiştirmek": "toggle",
     "{done} adım yapıldı, kalanlar durduruldu.": "{done} steps done, the rest were stopped.",
     "Rutini \"ad: komut arg ; komut arg\" biçiminde ver.": "Give the routine as \"name: command arg ; command arg\".",
+    "Konuşma": "Speech",
+    "Dinleme": "Listening",
+    "Sabah Özeti": "Morning Brief",
+    "Hatırlatmalar": "Reminders",
+    "Asistan": "Assistant",
+    "Notlar": "Notes",
+    "Ajanlar": "Agents",
+    "Kasa Işığı": "Case Lighting",
 }
