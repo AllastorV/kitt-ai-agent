@@ -334,6 +334,17 @@ Your own rules live in `%APPDATA%\KITT\rules.md`, one per line.
 .venv\Scripts\python.exe -m pytest -q
 ```
 
+Live Windows checks drive real windows, the mouse and the keyboard, so leave the PC alone while they run. A report lands in `reports/`.
+
+```powershell
+test_windows.bat
+test_windows.bat --etkilesimli
+test_windows.bat --resolve --photoshop
+test_windows.bat --hepsi
+```
+
+`--etkilesimli` asks you to press Esc, Ctrl+Enter and hold the mouse. `--resolve` needs Resolve open with external scripting set to Local; it saves your project, works in a temporary one and deletes it. `--photoshop` needs Photoshop open; set `KITT_PS_ACTION="Set | Action"` to include batch actions. `--agsiz` skips YouTube, `--sadece-canli` skips the unit suite, `-k` picks tests by name.
+
 ```
 kitt/
 ├── agents/     Claude Code, Codex and Antigravity adapters, task manager

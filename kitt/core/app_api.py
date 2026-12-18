@@ -315,6 +315,9 @@ class ResolveTool:
                 return False, t("\"{p}\" cümlesini konuşmada bulamadım.", p=phrase)
 
             def put(project: Any) -> bool:
+                timeline = project.GetCurrentTimeline()
+                if timeline is not None and int(timeline.GetTrackCount("video") or 0) < 2:
+                    timeline.AddTrack("video")
                 start = main.GetStart() + int(round(hit.start * fps)) - int(main.GetLeftOffset() or 0)
                 frames = int(clip.GetClipProperty("Frames") or 1)
                 item = {"mediaPoolItem": clip, "startFrame": 0, "endFrame": max(0, frames - 1), "trackIndex": 2, "recordFrame": start}

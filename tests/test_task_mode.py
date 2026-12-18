@@ -402,14 +402,18 @@ class Pool:
 
 class Project:
     def __init__(self, pool, items):
-        self.pool, self.items, self.renders = pool, items, []
+        self.pool, self.items, self.renders, self.tracks = pool, items, [], 1
         self.statuses = [{"JobStatus": "Rendering", "CompletionPercentage": 40}, {"JobStatus": "Complete", "CompletionPercentage": 100}]
 
     def GetMediaPool(self):
         return self.pool
 
     def GetCurrentTimeline(self):
-        return SimpleNamespace(GetItemListInTrack=lambda kind, n: self.items)
+        return SimpleNamespace(
+            GetItemListInTrack=lambda kind, n: self.items,
+            GetTrackCount=lambda kind: self.tracks,
+            AddTrack=lambda kind: self.renders.append(("track", kind)) or True,
+        )
 
     def GetSetting(self, key):
         return "25"
@@ -486,6 +490,7 @@ async def test_resolve_cuts_silence_and_places_clip_at_sentence(tmp_path):
     await _settle(jobs)
     placed = pool.log[-1][1][0]
     assert placed["trackIndex"] == 2 and placed["recordFrame"] == 1000 + 300 - 50 and placed["endFrame"] == 74
+    assert ("track", "video") in project.renders
     assert "00:12" in jobs.records()[-1].output
     await tool.run("resolve_place", "köprü | uzay gemisi")
     await _settle(jobs)
