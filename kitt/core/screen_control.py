@@ -61,21 +61,34 @@ def virtual_origin() -> tuple[int, int]:
         return 0, 0
 
 
-def grab(out: Path, max_width: int = 1920) -> ScreenMap:
+LOOK_WIDTH = 1920
+SEND_WIDTH = 1280
+
+
+def is_jpeg(path: Path) -> bool:
+    return path.suffix.lower() in (".jpg", ".jpeg")
+
+
+def grab(out: Path, max_width: int | None = None) -> ScreenMap:
     from PIL import ImageGrab
 
     image = ImageGrab.grab(all_screens=True)
+    jpeg = is_jpeg(out)
+    max_width = max_width or (SEND_WIDTH if jpeg else LOOK_WIDTH)
     scale = 1.0
     if image.width > max_width:
         scale = image.width / max_width
         image = image.resize((max_width, round(image.height / scale)))
-    image.save(out, "PNG")
+    if jpeg:
+        image.convert("RGB").save(out, "JPEG", quality=80)
+    else:
+        image.save(out, "PNG")
     left, top = virtual_origin()
     return ScreenMap(scale, left, top)
 
 
-def temp_shot_path() -> Path:
-    return Path(tempfile.gettempdir()) / f"kitt_look_{datetime.now():%Y%m%d_%H%M%S_%f}.png"
+def temp_shot_path(suffix: str = ".png") -> Path:
+    return Path(tempfile.gettempdir()) / f"kitt_look_{datetime.now():%Y%m%d_%H%M%S_%f}{suffix}"
 
 
 def screenshots_dir() -> Path:
@@ -193,7 +206,7 @@ class ScreenControl:
     async def snapshot(self) -> bytes | None:
         if not await self.consented():
             return None
-        path = temp_shot_path()
+        path = temp_shot_path(".jpg")
         try:
             self._map = await asyncio.to_thread(self._capture, path)
             return path.read_bytes()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import subprocess
@@ -836,6 +837,7 @@ FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "cla
 API_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 API_EFFORTS = ("low", "medium", "high")
 MAX_TOOL_ROUNDS = 8
+CONFIRM_PREFIX = "needs_confirmation: "
 BRAIN_TOOLS = [
     {
         "name": "run_action",
@@ -875,6 +877,7 @@ class AnthropicBrain(BrainProvider):
         self._client = None
         self.tool_runner = None
         self.stop_check = lambda: False
+        self.tool_scope = contextlib.nullcontext
 
     def _tools_on(self) -> bool:
         return bool(getattr(self._cfg, "api_tools", False)) and self.tool_runner is not None
@@ -936,31 +939,38 @@ class AnthropicBrain(BrainProvider):
         turn = brain_turn_prompt(user_text, vault_context, active_tasks_summary, enabled_agents, history, attachments)
         kwargs = self.request(turn)
         acted = False
-        for _ in range(MAX_TOOL_ROUNDS + 1):
-            resp = await self._create(kwargs)
-            if resp.stop_reason == "refusal":
-                return BrainDecision(kind="direct_reply", spoken_reply=t("Bu isteğe yanıt veremiyorum."))
-            if resp.stop_reason != "tool_use" or not self._tools_on():
-                break
-            results = []
-            for block in resp.content:
-                if block.type != "tool_use":
-                    continue
-                acted = acted or block.name == "run_action"
-                try:
-                    content = await self.tool_runner(block.name, dict(block.input or {}))
-                except Exception as exc:
-                    content = f"error: {exc}"
-                results.append({"type": "tool_result", "tool_use_id": block.id, "content": content})
-            if self.stop_check():
-                return BrainDecision(kind="direct_reply", spoken_reply=t("Durdurdum."))
-            kwargs["messages"] = [
-                *kwargs["messages"],
-                {"role": "assistant", "content": resp.content},
-                {"role": "user", "content": results},
-            ]
-        else:
-            return BrainDecision(kind="direct_reply", spoken_reply=t("İş çok adım sürdü, burada durdum."))
+        scoped = False
+        with contextlib.ExitStack() as scope:
+            for _ in range(MAX_TOOL_ROUNDS + 1):
+                resp = await self._create(kwargs)
+                if resp.stop_reason == "refusal":
+                    return BrainDecision(kind="direct_reply", spoken_reply=t("Bu isteğe yanıt veremiyorum."))
+                if resp.stop_reason != "tool_use" or not self._tools_on():
+                    break
+                if not scoped:
+                    scope.enter_context(self.tool_scope())
+                    scoped = True
+                results = []
+                for block in resp.content:
+                    if block.type != "tool_use":
+                        continue
+                    acted = acted or block.name == "run_action"
+                    try:
+                        content = await self.tool_runner(block.name, dict(block.input or {}))
+                    except Exception as exc:
+                        content = f"error: {exc}"
+                    if isinstance(content, str) and content.startswith(CONFIRM_PREFIX):
+                        return BrainDecision(kind="direct_reply", spoken_reply=content[len(CONFIRM_PREFIX):])
+                    results.append({"type": "tool_result", "tool_use_id": block.id, "content": content})
+                if self.stop_check():
+                    return BrainDecision(kind="direct_reply", spoken_reply=t("Durdurdum."))
+                kwargs["messages"] = [
+                    *kwargs["messages"],
+                    {"role": "assistant", "content": resp.content},
+                    {"role": "user", "content": results},
+                ]
+            else:
+                return BrainDecision(kind="direct_reply", spoken_reply=t("İş çok adım sürdü, burada durdum."))
         text = "".join(getattr(block, "text", "") for block in resp.content if block.type == "text")
         decision = parse_brain_decision(text)
         if acted and decision.kind == "system":

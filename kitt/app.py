@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from kitt.agents.manager import AgentManager
 from kitt.brain.obsidian import ObsidianContextReader
-from kitt.brain.providers import AnthropicBrain, create_brain
+from kitt.brain.providers import CONFIRM_PREFIX, AnthropicBrain, create_brain
 from kitt.brain.vault_search import VaultSearch
 from kitt.channels.telegram_bot import TelegramChannel
 from kitt.config import KittConfig, default_config_path, load_config, save_config
@@ -27,7 +27,7 @@ from kitt.core.assistant import AssistantActions
 from kitt.core.calendar_actions import CALENDAR_ACTIONS, CalendarActions
 from kitt.core.home_assistant import HomeAssistant
 from kitt.core.pc_settings import PcSettings
-from kitt.core.proactive import BriefClock, MeetingWatch, parse_hhmm
+from kitt.core.proactive import BriefClock, MeetingWatch, UpcomingEvents, parse_hhmm
 from kitt.core.reminders import ReminderStore
 from kitt.core.control_session import ControlSession
 from kitt.core.esc_watch import EscWatcher
@@ -54,7 +54,7 @@ from kitt.ui.control_overlay import ControlOverlay
 from kitt.ui.pet import PET_MODES, SPRITES_PATH, PetWindow, load_sprites
 from kitt.ui.consent_dialog import ask_screen_consent
 from kitt.ui.settings_dialog import SettingsDialog
-from kitt.voice.audio import MicRecorder
+from kitt.voice.audio import SILENCE_STOP_S, WAKE_SILENCE_S, MicRecorder
 from kitt.voice.hotkey import HotkeyListener
 from kitt.voice.stt import LocalWhisperSTT
 from kitt.voice.party import PartyAnalyzer
@@ -174,9 +174,12 @@ class KittApplication:
         )
         self.assistant.runner = self._run_system_action
         self.meetings = MeetingWatch(int(self.cfg.meeting_reminder_minutes))
+        self.upcoming = UpcomingEvents()
+        self.calendar_actions.listeners.append(self.upcoming.invalidate)
         self.brief_clock = BriefClock(self.cfg.morning_brief_time, self._claim_brief_today)
         self._proactive_task: asyncio.Task[None] | None = None
         self._wake: WakeWordListener | None = None
+        self._cue_active = False
         self._act_wake = None
         self._consent_box = None
         self._attach_brain_tools(self.brain)
@@ -252,6 +255,7 @@ class KittApplication:
         if isinstance(brain, AnthropicBrain):
             brain.tool_runner = self._brain_tool
             brain.stop_check = lambda: self.control.cancelled
+            brain.tool_scope = self.control.holding
 
     def _persona(self) -> str:
         orchestrator = getattr(self, "orchestrator", None)
@@ -263,9 +267,9 @@ class KittApplication:
         if sys.platform != "win32":
             return
         if active:
-            self._esc.start()
+            self._esc.arm()
         else:
-            self._esc.stop()
+            self._esc.disarm()
 
     def _on_control_cancel(self) -> None:
         _LOG.info("control_cancelled_by_escape")
@@ -290,7 +294,10 @@ class KittApplication:
 
     async def _brain_tool(self, name: str, data: dict) -> object:
         if name == "run_action":
+            before = (self.assistant.confirm.serial, self.calendar_actions.serial)
             ok, detail = await self._run_system_action(str(data.get("action", "")).strip().lower(), str(data.get("arg", "")))
+            if ok and detail and (self.assistant.confirm.serial, self.calendar_actions.serial) != before:
+                return CONFIRM_PREFIX + detail
             return ("ok: " if ok else "failed: ") + (detail or "-")
         if name == "list_windows":
             return (await self.assistant.execute("window_list", ""))[1]
@@ -299,7 +306,8 @@ class KittApplication:
             if raw is None:
                 return "denied: the user did not allow a screenshot"
             data64 = base64.b64encode(raw).decode("ascii")
-            return [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data64}}]
+            media = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+            return [{"type": "image", "source": {"type": "base64", "media_type": media, "data": data64}}]
         return f"unknown tool {name}"
 
     async def _ask_screen_consent(self) -> str:
@@ -337,8 +345,10 @@ class KittApplication:
     async def _proactive_tick(self, now: datetime) -> None:
         lines = [t("Hatırlatma: {text}", text=text) for text in self.assistant.due_reminders()]
         if self.calendar.connected and self.meetings.lead > 0:
-            events = await asyncio.to_thread(self.calendar.list_events, now, now + timedelta(minutes=self.meetings.lead + 1), 10)
-            lines += self.meetings.due(events, now)
+            if self.upcoming.stale(now + timedelta(minutes=self.meetings.lead + 1)):
+                until = now + timedelta(minutes=self.meetings.lead + 30)
+                self.upcoming.store(await asyncio.to_thread(self.calendar.list_events, now, until, 25), until)
+            lines += self.meetings.due(self.upcoming.events, now)
         for line in lines:
             await self._notify(line)
         if self.cfg.morning_brief_enabled and parse_hhmm(self.cfg.morning_brief_time) and self.brief_clock.due(now):
@@ -370,13 +380,18 @@ class KittApplication:
             on = cfg.wake_word_enabled
             self._gui.call.emit(lambda: self._act_wake.setChecked(on))
 
-    def _on_wake_word(self, persona: str) -> None:
-        _LOG.info("wake_word persona=%s", persona)
+    def _on_wake_word(self, persona: str, command: str = "") -> None:
+        _LOG.info("wake_word persona=%s command=%s", persona, bool(command))
         with self._rec_lock:
             if self._recording:
                 return
+            if command:
+                self.bus.wake("mic")
+                self.bus.set_state(KittState.THINKING, "wake")
+                self._schedule(self._respond_desktop(command, None))
+                return
             self._pending_attachments = []
-            self._start_recording()
+            self._start_recording(hands_free=True)
 
     def _toggle_wake(self, on: bool) -> None:
         self.cfg.wake_word_enabled = bool(on)
@@ -639,9 +654,10 @@ class KittApplication:
                 return
         self._finish_recording()
 
-    def _start_recording(self) -> None:
+    def _start_recording(self, hands_free: bool = False) -> None:
         if self.tts.is_busy:
             self.tts.stop_playback()
+        self._recorder.silence_s = WAKE_SILENCE_S if hands_free else SILENCE_STOP_S
         self._recording = True
         self.bus.wake("mic")
         self.bus.set_state(KittState.LISTENING, "mic")
@@ -685,6 +701,9 @@ class KittApplication:
         if not transcript:
             self.bus.set_state(KittState.IDLE, "")
             return
+        await self._respond_desktop(transcript, attachments)
+
+    async def _respond_desktop(self, transcript: str, attachments: list[str] | None) -> None:
         if self._caption is not None:
             self._caption.user(transcript)
         quip = self._quip(self.quips.on_user_input(datetime.now(), self.orchestrator.persona))
@@ -695,11 +714,7 @@ class KittApplication:
         cue_task = asyncio.create_task(self._waiting_cues(resp_task, ack_task))
         try:
             resp = await resp_task
-            for task in (ack_task, cue_task):
-                try:
-                    await task
-                except Exception as exc:
-                    _LOG.warning("cue_failed err=%s", exc)
+            await self._end_cues(ack_task, cue_task)
             if resp.spoken_text and not self._recording:
                 self._caption_reply(resp.spoken_text + quip)
                 await self.tts.speak_desktop(resp.spoken_text + quip)
@@ -708,6 +723,17 @@ class KittApplication:
                 if not task.done():
                     task.cancel()
             self.bus.set_state(KittState.ERROR, str(exc))
+
+    async def _end_cues(self, ack_task: asyncio.Task, cue_task: asyncio.Task) -> None:
+        if not ack_task.done() or self._cue_active:
+            self.tts.stop_playback()
+        for task in (ack_task, cue_task):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                _LOG.warning("cue_failed err=%s", exc)
 
     async def _waiting_cues(self, work: asyncio.Task, ack_task: asyncio.Task) -> int:
         try:
@@ -719,7 +745,11 @@ class KittApplication:
             phrase = self.tts.wait_phrase(index)
             if phrase:
                 self._caption_reply(phrase)
-            await self.tts.play_wait(index, phrase)
+            self._cue_active = True
+            try:
+                await self.tts.play_wait(index, phrase)
+            finally:
+                self._cue_active = False
 
         return await waiting_cues(work, play, allowed=lambda: not self._recording)
 
@@ -1102,7 +1132,7 @@ class KittApplication:
         if self._wake is not None:
             self._wake.stop()
             self._wake = None
-        self._esc.stop()
+        self._esc.close()
         if self._loop is not None and self._loop.is_running():
             self._loop.call_soon_threadsafe(self._loop.stop)
         if self._bg_thread is not None and self._bg_thread.is_alive():

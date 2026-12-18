@@ -24,7 +24,7 @@ class KittConfig:
     brain_persistent: bool = True
     brain_history_turns: int = 6
     claude_model: str = ""
-    api_model: str = "claude-opus-5-5"
+    api_model: str = "claude-haiku-5-5"
     api_effort: str = "low"
     ollama_keep_alive: str = "30m"
     stt_engine: str = "auto"

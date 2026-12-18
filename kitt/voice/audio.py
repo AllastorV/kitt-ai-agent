@@ -20,6 +20,7 @@ SAMPLE_WIDTH = 2
 CHUNK_FRAMES = 1024
 MAX_RECORD_S = 300.0
 SILENCE_STOP_S = 5.0
+WAKE_SILENCE_S = 1.4
 SPEECH_RMS_MIN = 0.008
 
 
@@ -190,7 +191,7 @@ class MicRecorder:
         hist = self._rms_history
         if len(hist) < window:
             return False
-        floor = sorted(hist[:8])[len(hist[:8]) // 2]
+        floor = sorted(hist)[len(hist) // 10]
         threshold = max(SPEECH_RMS_MIN, floor * 4.0)
         return max(hist[-window:]) < threshold
 

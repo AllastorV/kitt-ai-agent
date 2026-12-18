@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +25,7 @@ class Chunk:
     heading: str
     text: str
     words: frozenset[str]
+    note_words: frozenset[str] = frozenset()
 
 
 def terms(text: str) -> list[str]:
@@ -32,11 +35,12 @@ def terms(text: str) -> list[str]:
 def split_chunks(note: str, body: str) -> list[Chunk]:
     chunks: list[Chunk] = []
     heading, lines = "", []
+    note_words = frozenset(terms(note))
 
     def flush() -> None:
         text = "\n".join(lines).strip()
         if text:
-            chunks.append(Chunk(note, heading, text, frozenset(terms(heading + " " + text))))
+            chunks.append(Chunk(note, heading, text, frozenset(terms(heading + " " + text)), note_words))
 
     for line in body.splitlines():
         if line.startswith("#"):
@@ -49,41 +53,69 @@ def split_chunks(note: str, body: str) -> list[Chunk]:
 
 
 class VaultSearch:
-    def __init__(self, vault_path: Path | str, max_files: int = 4000) -> None:
+    def __init__(
+        self,
+        vault_path: Path | str,
+        max_files: int = 4000,
+        rescan_s: float = 30.0,
+        clock=time.monotonic,
+    ) -> None:
         self._vault = Path(vault_path) if vault_path else None
         self._max_files = max_files
-        self._cache: dict[Path, tuple[float, list[Chunk]]] = {}
+        self._rescan_s = rescan_s
+        self._clock = clock
+        self._cache: dict[str, tuple[float, list[Chunk]]] = {}
+        self._all: list[Chunk] = []
+        self._scanned_at: float | None = None
 
     def update_vault(self, vault_path: Path | str) -> None:
         self._vault = Path(vault_path) if vault_path else None
+        self.invalidate()
         self._cache.clear()
+
+    def invalidate(self) -> None:
+        self._scanned_at = None
+
+    def _files(self):
+        count = 0
+        for root, dirs, files in os.walk(self._vault):
+            dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+            for name in files:
+                if not name.endswith(".md"):
+                    continue
+                if count >= self._max_files:
+                    return
+                count += 1
+                yield os.path.join(root, name)
 
     def _chunks(self) -> list[Chunk]:
         if self._vault is None or not self._vault.is_dir():
             return []
+        now = self._clock()
+        if self._scanned_at is not None and now - self._scanned_at < self._rescan_s:
+            return self._all
         out: list[Chunk] = []
-        seen: set[Path] = set()
-        for count, path in enumerate(self._vault.rglob("*.md")):
-            if count >= self._max_files:
-                break
-            if any(part in _SKIP_DIRS for part in path.relative_to(self._vault).parts):
-                continue
+        seen: set[str] = set()
+        for path in self._files():
             try:
-                mtime = path.stat().st_mtime
+                mtime = os.stat(path).st_mtime
             except OSError:
                 continue
             seen.add(path)
             cached = self._cache.get(path)
             if cached is None or cached[0] != mtime:
                 try:
-                    body = path.read_text(encoding="utf-8", errors="ignore")
+                    with open(path, encoding="utf-8", errors="ignore") as fh:
+                        body = fh.read()
                 except OSError:
                     continue
-                cached = (mtime, split_chunks(path.stem, body))
+                cached = (mtime, split_chunks(Path(path).stem, body))
                 self._cache[path] = cached
             out.extend(cached[1])
         for stale in set(self._cache) - seen:
             del self._cache[stale]
+        self._all = out
+        self._scanned_at = now
         return out
 
     def search(self, query: str, limit: int = 3) -> list[Chunk]:
@@ -92,8 +124,7 @@ class VaultSearch:
             return []
         scored = []
         for chunk in self._chunks():
-            note_terms = set(terms(chunk.note))
-            score = len(wanted & chunk.words) + 2 * len(wanted & note_terms)
+            score = len(wanted & chunk.words) + 2 * len(wanted & chunk.note_words)
             if score >= 2 or (score and len(wanted) == 1):
                 scored.append((score, chunk))
         scored.sort(key=lambda item: -item[0])

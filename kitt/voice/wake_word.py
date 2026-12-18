@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import queue
 import re
 import tempfile
 import threading
@@ -20,12 +21,25 @@ MAX_PHRASE_S = 2.5
 MIN_PHRASE_S = 0.25
 
 
-def contains_wake_word(text: str) -> str:
-    cleaned = re.sub(r"[^\w\s]", " ", fold(text))
-    match = _WAKE_RE.search(" ".join(cleaned.split()))
+def split_wake(text: str) -> tuple[str, str]:
+    cleaned = " ".join(re.sub(r"[^\w\s]", " ", fold(text)).split())
+    match = _WAKE_RE.search(cleaned)
     if not match:
-        return ""
-    return "karr" if match.group(1) == "karr" else "kitt"
+        return "", ""
+    persona = "karr" if match.group(1) == "karr" else "kitt"
+    words = text.split()
+    folded = [" ".join(re.sub(r"[^\w\s]", " ", fold(w)).split()) for w in words]
+    head = len(cleaned[: match.end()].split())
+    taken, idx = 0, 0
+    while idx < len(words) and taken < head:
+        taken += len(folded[idx].split())
+        idx += 1
+    rest = " ".join(words[idx:]).strip(" ,.!?;:")
+    return persona, rest
+
+
+def contains_wake_word(text: str) -> str:
+    return split_wake(text)[0]
 
 
 def _mic_frames(stop: threading.Event) -> Iterator[bytes]:
@@ -70,6 +84,7 @@ class PhraseSegmenter:
         self._voiced = 0.0
         self._quiet = 0.0
         self._length = 0.0
+        self.cut_by_length = False
 
     def feed(self, chunk: bytes) -> list[bytes] | None:
         seconds = len(chunk) / float(RATE * SAMPLE_WIDTH)
@@ -85,6 +100,7 @@ class PhraseSegmenter:
             self._quiet += seconds
         if self._quiet >= END_SILENCE_S or self._length >= MAX_PHRASE_S:
             phrase, voiced = self._chunks, self._voiced
+            self.cut_by_length = self._quiet < END_SILENCE_S
             self._chunks, self._voiced, self._quiet, self._length = [], 0.0, 0.0, 0.0
             return phrase if voiced >= MIN_PHRASE_S else None
         return None
@@ -94,7 +110,7 @@ class WakeWordListener:
     def __init__(
         self,
         transcribe: Callable[[Path], str],
-        on_wake: Callable[[str], None],
+        on_wake: Callable[[str, str], None],
         is_paused: Callable[[], bool] = lambda: False,
         frames: Callable[[threading.Event], Iterator[bytes]] = _mic_frames,
     ) -> None:
@@ -104,6 +120,8 @@ class WakeWordListener:
         self._frames = frames
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._worker: threading.Thread | None = None
+        self._jobs: queue.Queue = queue.Queue(maxsize=1)
 
     @property
     def running(self) -> bool:
@@ -113,21 +131,56 @@ class WakeWordListener:
         if self.running:
             return
         self._stop.clear()
+        self._jobs = queue.Queue(maxsize=1)
+        self._worker = threading.Thread(target=self._work, daemon=True, name="kitt-wake-stt")
+        self._worker.start()
         self._thread = threading.Thread(target=self._loop, daemon=True, name="kitt-wake")
         self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
+        self._offer(None)
+        for thread in (self._thread, self._worker):
+            if thread is not None:
+                thread.join(timeout=2.0)
         self._thread = None
+        self._worker = None
 
-    def check_phrase(self, chunks: list[bytes]) -> str:
+    def check_phrase(self, chunks: list[bytes]) -> tuple[str, str]:
         path = _write_wav(chunks)
         try:
-            return contains_wake_word(self._transcribe(path) or "")
+            return split_wake(self._transcribe(path) or "")
         finally:
             path.unlink(missing_ok=True)
+
+    def _offer(self, job) -> bool:
+        try:
+            self._jobs.put_nowait(job)
+            return True
+        except queue.Full:
+            if job is None:
+                try:
+                    self._jobs.get_nowait()
+                except queue.Empty:
+                    pass
+                self._jobs.put_nowait(None)
+            return False
+
+    def _work(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None or self._stop.is_set():
+                return
+            phrase, complete = job
+            if self._is_paused():
+                continue
+            try:
+                persona, command = self.check_phrase(phrase)
+            except Exception as exc:
+                _LOG.warning("wake_transcribe_failed err=%s", exc)
+                continue
+            if persona and not self._is_paused():
+                self._on_wake(persona, command if complete else "")
 
     def _loop(self) -> None:
         seg = PhraseSegmenter()
@@ -139,14 +192,12 @@ class WakeWordListener:
                     seg = PhraseSegmenter()
                     continue
                 phrase = seg.feed(chunk)
-                if phrase is None:
-                    continue
-                try:
-                    persona = self.check_phrase(phrase)
-                except Exception as exc:
-                    _LOG.warning("wake_transcribe_failed err=%s", exc)
-                    continue
-                if persona:
-                    self._on_wake(persona)
+                if phrase is not None:
+                    self._offer((phrase, not seg.cut_by_length))
         except Exception as exc:
             _LOG.warning("wake_listener_failed err=%r", exc)
+        finally:
+            try:
+                self._jobs.put(None, timeout=5.0)
+            except queue.Full:
+                pass

@@ -159,8 +159,11 @@ class CalendarActions:
         self._clock = clock
         self._cache_seconds = cache_seconds
         self._cache: tuple[float, str] | None = None
+        self._refreshing: asyncio.Future | None = None
+        self.listeners: list[Callable[[], None]] = []
         self._last_view = "today"
         self._pending: PendingWrite | None = None
+        self.serial = 0
 
     def update(self, calendar: GoogleCalendar) -> None:
         self.calendar = calendar
@@ -168,6 +171,8 @@ class CalendarActions:
 
     def invalidate(self) -> None:
         self._cache = None
+        for listener in self.listeners:
+            listener()
 
     async def _show_range(self, arg: str, pending: str = "") -> str:
         now = self._now()
@@ -245,6 +250,7 @@ class CalendarActions:
     def _hold(self, pending: PendingWrite) -> None:
         pending.expires = self._clock() + CONFIRM_SECONDS
         self._pending = pending
+        self.serial += 1
 
     def has_pending(self) -> bool:
         if self._pending is not None and self._clock() > self._pending.expires:
@@ -292,16 +298,24 @@ class CalendarActions:
     async def context_block(self) -> str:
         if not self.calendar.connected:
             return ""
-        now_mono = self._clock()
-        if self._cache is not None and now_mono - self._cache[0] < self._cache_seconds:
+        if self._cache is not None and self._clock() - self._cache[0] < self._cache_seconds:
             return self._cache[1]
+        task = self._refreshing
+        if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+            task = self._refreshing = asyncio.ensure_future(self._refresh())
+        if self._cache is not None:
+            return self._cache[1]
+        return await asyncio.shield(task)
+
+    async def _refresh(self) -> str:
+        now_mono = self._clock()
         now = self._now()
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         try:
             events = await asyncio.to_thread(self.calendar.list_events, start, start + timedelta(days=7), 25)
         except (CalendarError, OSError) as exc:
             _LOG.warning("calendar_context_failed err=%s", exc)
-            return ""
+            return self._cache[1] if self._cache is not None else ""
         lines = context_lines(events) or [t("(önümüzdeki 7 gün boş)")]
         block = t("Google Takvim, önümüzdeki 7 gün (yerel saat; güncelle ve sil için [id] kullan):") + "\n" + "\n".join(lines)
         self._cache = (now_mono, block)

@@ -21,9 +21,11 @@ class ConfirmGate:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._pending: Pending | None = None
+        self.serial = 0
 
     def ask(self, summary: str, run: Callable[[], Awaitable[tuple[bool, str]]]) -> str:
         self._pending = Pending(summary, run, self._clock() + CONFIRM_SECONDS)
+        self.serial += 1
         return t("Emin misin: {summary}? Onay için evet, vazgeçmek için hayır de.", summary=summary)
 
     def clear(self) -> None:

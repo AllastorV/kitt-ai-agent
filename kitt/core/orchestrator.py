@@ -22,6 +22,8 @@ from kitt.core.i18n import t
 
 _LOG = logging.getLogger("kitt.orchestrator")
 DATA_ACTIONS = frozenset({"weather_show", "panel_show"})
+CONTEXT_TIMEOUT_S = 2.0
+PANEL_WAIT_S = 2.5
 SystemActionFn = Callable[[str, str], Awaitable[tuple[bool, str]]]
 _KARR_RE = re.compile(r"\bkarr")
 _KITT_RE = re.compile(r"\bkitt")
@@ -74,6 +76,7 @@ class KittOrchestrator:
         self._memory = memory
         self._on_system_action = on_system_action
         self._facts: list[str] = []
+        self._late_panels: set[asyncio.Future] = set()
         self._context_provider = context_provider
         self._confirm_handler = confirm_handler
         self._panel_hints = panel_hints
@@ -128,18 +131,24 @@ class KittOrchestrator:
                 used.add(action.split("_")[0])
         return panels[:3]
 
+    async def _open_panel(self, action: str, arg: str) -> str:
+        try:
+            ok, detail = await self._on_system_action(action, arg)
+        except Exception as exc:
+            _LOG.warning("panel_action_failed action=%s err=%s", action, exc)
+            return ""
+        return detail if ok and detail and action in DATA_ACTIONS else ""
+
     async def _open_panels(self, panels: list[tuple[str, str]]) -> None:
         self._facts = []
-        if self._on_system_action is None:
+        if self._on_system_action is None or not panels:
             return
-        for action, arg in panels:
-            try:
-                ok, detail = await self._on_system_action(action, arg)
-            except Exception as exc:
-                _LOG.warning("panel_action_failed action=%s err=%s", action, exc)
-                continue
-            if ok and detail and action in DATA_ACTIONS:
-                self._facts.append(detail)
+        tasks = [asyncio.ensure_future(self._open_panel(action, arg)) for action, arg in panels]
+        done, pending = await asyncio.wait(tasks, timeout=PANEL_WAIT_S)
+        for task in pending:
+            self._late_panels.add(task)
+            task.add_done_callback(self._late_panels.discard)
+        self._facts.extend(task.result() for task in tasks if task in done and task.result())
 
     def _active_summary(self) -> str:
         tasks = self._agents.list_tasks()
@@ -230,7 +239,7 @@ class KittOrchestrator:
         if self._search_provider is None:
             return ""
         try:
-            return await asyncio.to_thread(self._search_provider, text)
+            return await asyncio.wait_for(asyncio.to_thread(self._search_provider, text), CONTEXT_TIMEOUT_S)
         except Exception as exc:
             _LOG.warning("vault_search_failed err=%s", exc)
             return ""
@@ -239,7 +248,7 @@ class KittOrchestrator:
         if self._context_provider is None:
             return ""
         try:
-            return await self._context_provider()
+            return await asyncio.wait_for(self._context_provider(), CONTEXT_TIMEOUT_S)
         except Exception as exc:
             _LOG.warning("context_provider_failed err=%s", exc)
             return ""

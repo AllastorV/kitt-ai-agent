@@ -8,6 +8,7 @@ WH_KEYBOARD_LL = 13
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 WM_QUIT = 0x0012
+WM_SYNC = 0x8001
 VK_ESCAPE = 0x1B
 LLKHF_INJECTED = 0x10
 
@@ -19,30 +20,41 @@ def is_stop_key(message: int, vk: int, flags: int) -> bool:
 class EscWatcher:
     def __init__(self, on_escape: Callable[[], None]) -> None:
         self._on_escape = on_escape
+        self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._thread_id = 0
-        self._ready = threading.Event()
+        self._want = False
+        self._closed = False
         self._proc = None
+        self.armed = False
 
-    @property
-    def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+    def arm(self) -> None:
+        self._set(True)
 
-    def start(self) -> None:
-        if self.running:
-            return
-        self._ready.clear()
-        self._thread = threading.Thread(target=self._run, name="kitt-esc", daemon=True)
-        self._thread.start()
-        self._ready.wait(timeout=1.0)
+    def disarm(self) -> None:
+        self._set(False)
 
-    def stop(self) -> None:
-        if self._thread_id:
-            ctypes.windll.user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
-        if self._thread is not None:
-            self._thread.join(timeout=1.0)
-        self._thread = None
-        self._thread_id = 0
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._want = False
+            tid = self._thread_id
+        if tid:
+            ctypes.windll.user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
+
+    def _set(self, want: bool) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._want = want
+            if self._thread is None:
+                if want:
+                    self._thread = threading.Thread(target=self._run, name="kitt-esc", daemon=True)
+                    self._thread.start()
+                return
+            tid = self._thread_id
+        if tid:
+            ctypes.windll.user32.PostThreadMessageW(tid, WM_SYNC, 0, 0)
 
     def _run(self) -> None:
         from ctypes import wintypes
@@ -74,15 +86,35 @@ class EscWatcher:
             return user32.CallNextHookEx(hook, code, wparam, lparam)
 
         self._proc = HOOKPROC(proc)
-        self._thread_id = kernel32.GetCurrentThreadId()
-        hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, kernel32.GetModuleHandleW(None), 0)
-        self._ready.set()
-        if not hook:
-            return
+        module = kernel32.GetModuleHandleW(None)
+
+        def sync() -> None:
+            nonlocal hook
+            with self._lock:
+                want = self._want
+            if want and not hook:
+                hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, module, 0)
+            elif not want and hook:
+                user32.UnhookWindowsHookEx(hook)
+                hook = None
+            self.armed = bool(hook)
+
         msg = wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        with self._lock:
+            self._thread_id = kernel32.GetCurrentThreadId()
+            closed = self._closed
+        if closed:
+            return
+        sync()
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_SYNC:
+                    sync()
+                    continue
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
-            user32.UnhookWindowsHookEx(hook)
+            if hook:
+                user32.UnhookWindowsHookEx(hook)
+            self.armed = False
