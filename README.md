@@ -16,7 +16,7 @@ It listens, talks back, manages your coding agents and shows its work in 2008-da
 </div>
 
 > [!IMPORTANT]
-> **This is an unofficial, non-commercial fan project.** It is not affiliated with, endorsed by or sponsored by the owners of *Knight Rider* or any related brand. All names, characters and marks belong to their respective owners. If a rights holder asks, I will take down this project or any part of it.
+> **This is an unofficial, non-commercial fan project.** It is not affiliated with, endorsed by or sponsored by the owners of *Knight Rider* or any related brand. All names, characters and marks belong to their respective owners. If a rights holder asks, I will take down this project or any part of it. See [NOTICE](NOTICE.md).
 
 ---
 
@@ -354,7 +354,7 @@ kitt/
 
 ## License
 
-[MIT](LICENSE). Third-party models, data and tools listed under Credits keep their own licenses.
+[MIT](LICENSE) for the original source code only. Names, characters and marks from *Knight Rider* belong to their owners and are not covered by this license; see [NOTICE](NOTICE.md). Third-party models, data and tools listed under Credits keep their own licenses.
 
 <div align="center">
 <sub>Made by a fan, for fans. Not affiliated with the <i>Knight Rider</i> rights holders.</sub>
