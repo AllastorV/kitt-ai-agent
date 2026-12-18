@@ -1,0 +1,15 @@
+[project]
+name = "kitt"
+version = "0.1.0"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.optional-dependencies]
+api = ["anthropic"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"

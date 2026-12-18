@@ -1,0 +1,914 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sys
+import threading
+from datetime import date, datetime
+from pathlib import Path
+
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from kitt.agents.manager import AgentManager
+from kitt.brain.obsidian import ObsidianContextReader
+from kitt.brain.providers import create_brain
+from kitt.channels.telegram_bot import TelegramChannel
+from kitt.config import KittConfig, default_config_path, load_config, save_config
+from kitt.core.events import EventBus, KittState
+from kitt.core.calendar_actions import CALENDAR_ACTIONS, CalendarActions
+from kitt.core.focus import FocusMode
+from kitt.core.gcal import GoogleCalendar
+from kitt.core.memory import ConversationLog
+from kitt.core.naming import fill, set_user_name
+from kitt.core.quips import Quips, idle_seconds
+from kitt.core.orchestrator import KittOrchestrator
+from kitt.core.rules import RedactingFilter
+from kitt.core.safety import ApprovalGate
+from kitt.core.screen import capture_screen
+from kitt.core.system_actions import SystemActions
+from kitt.core.waiting import waiting_cues
+from kitt.rgb.openrgb_client import OpenRgbController, resolve_party_color
+from kitt.ui.hud import ALIASES, KINDS, LAYOUTS, POSITIONS, SIZES, HudManager, norm, parse_target, system_summary
+from kitt.ui.hud_more import fetch_weather, weather_summary
+from kitt.ui.hud_tools import CROPS, IMAGE_OPS
+from kitt.ui.orb_window import OrbWindow
+from kitt.ui.caption import CaptionBar
+from kitt.ui.pet import PET_MODES, SPRITES_PATH, PetWindow, load_sprites
+from kitt.ui.settings_dialog import SettingsDialog
+from kitt.voice.audio import MicRecorder
+from kitt.voice.hotkey import HotkeyListener
+from kitt.voice.stt import LocalWhisperSTT
+from kitt.voice.party import PartyAnalyzer
+from kitt.voice.tts import KittTTS
+from kitt.core.i18n import set_language, t
+
+_LOG = logging.getLogger("kitt.app")
+_BRIEF_PROMPT = (
+    "Günün ilk açılışı. Bana kısa bir günaydın özeti ver: dünkü konuşmalardan yarım kalan işler, "
+    "aktif projeler ve bugün öne almam gereken tek şey. En fazla üç cümle."
+)
+_SCREEN_PROMPT = "Ekrana bak; ne gördüğünü ve dikkat etmem gereken bir şey varsa kısaca söyle."
+
+
+def _setup_logging() -> None:
+    root = logging.getLogger("kitt")
+    if root.handlers:
+        return
+    log_path = default_config_path().parent / "kitt.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(log_path, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    handler.addFilter(RedactingFilter())
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+    libs = logging.FileHandler(log_path, encoding="utf-8")
+    libs.setLevel(logging.WARNING)
+    libs.setFormatter(handler.formatter)
+    libs.addFilter(lambda record: not record.name.startswith("kitt"))
+    logging.getLogger().addHandler(libs)
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+def _build_tray_icon() -> QIcon:
+    pix = QPixmap(64, 64)
+    pix.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setBrush(QColor(18, 22, 32))
+    painter.setPen(QColor(46, 118, 238))
+    painter.drawEllipse(4, 4, 56, 56)
+    painter.setBrush(QColor(220, 28, 38))
+    painter.setPen(QColor(255, 86, 86))
+    painter.drawEllipse(20, 20, 24, 24)
+    painter.end()
+    return QIcon(pix)
+
+
+class KittApplication:
+    def __init__(
+        self,
+        config_path: Path | None = None,
+        register_hotkey: bool = True,
+    ) -> None:
+        self._config_path = config_path
+        self.cfg: KittConfig = load_config(config_path)
+        set_language(self.cfg.language)
+        set_user_name(self.cfg.user_name)
+        self.bus = EventBus()
+        self.approval_gate = ApprovalGate()
+        self.obsidian = ObsidianContextReader(self.cfg.obsidian_vault_path)
+        self.brain = create_brain(self.cfg)
+        self.stt = LocalWhisperSTT(engine=self.cfg.stt_engine)
+        self.tts = KittTTS(self.cfg, self.bus)
+        self.rgb = OpenRgbController(self.cfg, self.bus, threaded=True)
+        self.agents = AgentManager(
+            self.cfg, self.bus, on_notify=self._on_agent_notify, on_spoken=self._on_agent_spoken
+        )
+        self.memory = ConversationLog(self.cfg.obsidian_vault_path)
+        self.system = SystemActions(self.cfg.app_shortcuts)
+        self.focus = FocusMode()
+        self._focus_timer: asyncio.TimerHandle | None = None
+        self._focus_planned = 0.0
+        self._tg_held: list[str] = []
+        self.quips = Quips()
+        self.party = PartyAnalyzer(
+            self.bus.emit_amplitude,
+            self.bus.emit_spectrum,
+            is_paused=lambda: self.tts.is_busy or self._recording,
+        )
+        self._idle_task: asyncio.Task[None] | None = None
+        self.calendar = GoogleCalendar(self.cfg.google_client_path, self.cfg.google_calendar_id)
+        self.calendar_actions = CalendarActions(self.calendar, self._show_calendar)
+        self.orchestrator = KittOrchestrator(
+            cfg=self.cfg,
+            bus=self.bus,
+            brain=self.brain,
+            obsidian=self.obsidian,
+            agents=self.agents,
+            approval_gate=self.approval_gate,
+            on_approval_request=self._on_approval_request,
+            has_approval_channel=lambda: self.telegram.is_running,
+            memory=self.memory,
+            on_system_action=self._run_system_action,
+            context_provider=self.calendar_actions.context_block,
+            confirm_handler=self.calendar_actions.resolve_confirmation,
+            panel_hints=self.calendar_actions.panel_hints,
+            history_turns=self.cfg.brain_history_turns,
+        )
+        self.telegram = TelegramChannel(
+            cfg=self.cfg,
+            orchestrator=self.orchestrator,
+            stt=self.stt,
+            tts=self.tts,
+            approval_gate=self.approval_gate,
+        )
+        self._recorder = MicRecorder(on_amplitude=self.bus.emit_amplitude, on_silence=self._finish_recording)
+        self._recording = False
+        self._rec_lock = threading.Lock()
+        self._register_hotkey = register_hotkey
+        self._hotkey: HotkeyListener | None = None
+        self._screen_hotkey: HotkeyListener | None = None
+        self._pending_attachments: list[str] = []
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._bg_thread: threading.Thread | None = None
+        self._bg_ready = threading.Event()
+        self._stop_bg = threading.Event()
+        self._vram_task: asyncio.Task[None] | None = None
+        self._orb: OrbWindow | None = None
+        self._pet: PetWindow | None = None
+        self._caption: CaptionBar | None = None
+        self._act_silent = None
+        self._gui: _GuiCall | None = None
+        self._hud: HudManager | None = None
+        self._tray: QSystemTrayIcon | None = None
+        self._shutdown_done = False
+
+    def _schedule(self, coro) -> None:
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(coro, self._loop)
+        else:
+            coro.close()
+
+    def _on_agent_notify(self, message: str, origin: str) -> None:
+        tg_active = origin == "telegram" and self.telegram.is_session_active(600.0)
+        if self.focus.active:
+            self.focus.hold(message)
+            if tg_active:
+                self._tg_held.append(message)
+            return
+        if tg_active:
+            self._schedule(self.telegram.send_proactive(message, voice=True))
+
+    def _quip(self, line: str | None) -> str:
+        return f" {line}" if line and self.cfg.quips_enabled else ""
+
+    def _on_agent_spoken(self, text: str, ok: bool = True, origin: str = "desktop") -> None:
+        if origin == "telegram" and self.telegram.is_session_active(600.0):
+            return
+        quip = self._quip(self.quips.on_agent_result(ok, self.orchestrator.persona))
+        if self.focus.active or self._recording:
+            return
+        self._caption_reply(text + quip)
+        self._schedule(self.tts.speak_desktop(text + quip))
+
+    def _show_calendar(self, data: str) -> None:
+        if self._hud is not None:
+            self._hud.show("calendar", data)
+
+    async def _confirm_calendar_delete(self, event_id: str) -> None:
+        ok, msg = await self.calendar_actions.confirm_delete(event_id)
+        if not ok and self._hud is not None:
+            self._hud.show("result", msg)
+
+    async def _run_system_action(self, action: str, arg: str) -> tuple[bool, str]:
+        if action in CALENDAR_ACTIONS:
+            if self._hud is not None and action != "calendar_connect":
+                self._hud.show("calendar", "")
+            return await self.calendar_actions.run(action, arg)
+        if action in ("silent_on", "silent_off"):
+            self.set_silent(action == "silent_on")
+            return True, ""
+        if action == "focus_start":
+            try:
+                minutes = self.focus.start(float(arg or 25))
+            except ValueError:
+                return False, t("Takip süresini anlayamadım, dakika olarak söyle.")
+            self._focus_planned = minutes
+            if self._focus_timer is not None:
+                self._focus_timer.cancel()
+            loop = asyncio.get_running_loop()
+            self._focus_timer = loop.call_later(minutes * 60.0, lambda: asyncio.ensure_future(self._end_focus()))
+            await asyncio.to_thread(self.rgb.set_focus, True)
+            return True, ""
+        if action == "focus_stop":
+            elapsed = self._focus_planned - self.focus.remaining() / 60.0
+            planned = self._focus_planned
+            report = await self._finish_focus()
+            return True, report + self._quip(self.quips.on_focus_stop(planned, elapsed, self.orchestrator.persona))
+        if action in ("pet_on", "pet_off", "pet_mode"):
+            if action == "pet_mode":
+                mode = norm_pet_mode(arg or "")
+                if mode is None:
+                    return False, t("Pet modunu anlayamadım. İkisi, kişiliğe göre, KITT ya da KARR diyebilirsin.")
+                self._set_pet(enabled=True, mode=mode)
+            else:
+                self._set_pet(enabled=action == "pet_on")
+            return True, ""
+        if action == "party_start":
+            parsed = resolve_party_color(arg or "")
+            if parsed is not None:
+                mode, hex_val = parsed
+                self.cfg.party_rgb_mode = mode
+                if hex_val:
+                    self.cfg.party_rgb_hex = hex_val
+                save_config(self.cfg, self._config_path)
+                self.rgb.update_config(self.cfg)
+            self.party.start()
+            self.bus.set_mode("party", 1.0)
+            return True, ""
+        if action == "party_stop":
+            await asyncio.to_thread(self.party.stop)
+            self.bus.set_mode("party", 0.0)
+            return True, ""
+        if action in ("map_show", "image_open", "image_edit", "diff_show"):
+            if self._hud is None:
+                return False, fill(t("Panel ekranı hazır değil, @ad."))
+            arg = (arg or "").strip()
+            if action == "map_show":
+                if not arg:
+                    return False, fill(t("Hangi yeri göstereyim, @ad?"))
+                self._hud.show("map", arg)
+            elif action == "image_open":
+                if not Path(arg.strip('"')).is_file():
+                    return False, fill(t("O dosyayı bulamadım, @ad."))
+                self._hud.show("image", arg.strip('"'))
+            elif action == "diff_show":
+                if arg and not Path(arg).is_dir():
+                    return False, fill(t("O proje klasörünü bulamadım, @ad."))
+                self._hud.show("diff", arg)
+            else:
+                op, _, value = arg.partition(" ")
+                op = norm(op)
+                if op not in IMAGE_OPS or (op == "crop" and norm(value) not in CROPS and len(value.replace(",", " ").split()) != 4):
+                    return False, fill(t("Bu görüntü işlemini anlayamadım, @ad."))
+                self._hud.request.emit("image_op", f"{op}|{norm(value) if op == 'crop' and norm(value) in CROPS else value}")
+            return True, ""
+        if action in ("panel_layout", "panel_move", "panel_size"):
+            if self._hud is None:
+                return False, fill(t("Panel ekranı hazır değil, @ad."))
+            try:
+                if action == "panel_layout":
+                    preset = norm(arg or "")
+                    if preset not in LAYOUTS:
+                        raise ValueError(arg)
+                    self._hud.request.emit("layout", preset)
+                elif action == "panel_move":
+                    kind, where = parse_target(arg or "", POSITIONS)
+                    self._hud.request.emit("move", f"{kind}|{where}")
+                else:
+                    kind, size = parse_target(arg or "", SIZES)
+                    self._hud.request.emit("size", f"{kind}|{size}")
+            except ValueError:
+                return False, fill(t("Bu yerleşimi anlayamadım, @ad."))
+            return True, ""
+        if action in ("timer_start", "timer_stop", "weather_show", "file_search", "note_show", "note_add"):
+            if self._hud is None:
+                return False, fill(t("Panel ekranı hazır değil, @ad."))
+            arg = (arg or "").strip()
+            if action in ("timer_start", "weather_show", "file_search", "note_add") and not arg:
+                return False, fill(t("Bunun için biraz daha bilgi lazım, @ad."))
+            if action == "timer_start":
+                self._hud.show("timer", arg)
+            elif action == "timer_stop":
+                self._hud.show("timer", "stop")
+            elif action == "weather_show":
+                self._hud.show("weather", arg)
+                try:
+                    data = await asyncio.wait_for(asyncio.to_thread(fetch_weather, arg), timeout=8)
+                    return True, weather_summary(data)
+                except Exception as exc:
+                    _LOG.warning("weather_fetch_failed err=%s", exc)
+                    return True, ""
+            elif action == "file_search":
+                self._hud.show("files", arg)
+            elif action == "note_show":
+                self._hud.show("note", f"show|{arg}")
+            else:
+                self._hud.show("note", f"add|{arg}")
+            return True, ""
+        if action in ("panel_show", "panel_note", "panel_hide"):
+            if self._hud is None:
+                return False, fill(t("Panel ekranı hazır değil, @ad."))
+            kind = (arg or "").strip().lower()
+            if action == "panel_hide":
+                target = ALIASES.get(norm(kind), norm(kind)) if kind else ""
+                if target and target not in KINDS:
+                    return False, t("O paneli tanımıyorum. Görevler, sistem, sonuç, terminal, medya ya da ağ diyebilirsin.")
+                self._hud.hide(target)
+            elif action == "panel_note":
+                self._hud.show("result", arg or "")
+            elif norm(kind) in KINDS or ALIASES.get(norm(kind)) in KINDS:
+                target = ALIASES.get(norm(kind), norm(kind))
+                self._hud.show(target)
+                if target == "system":
+                    return True, await asyncio.to_thread(system_summary)
+            else:
+                return False, t("O paneli tanımıyorum. Görevler, sistem, sonuç, terminal, medya ya da ağ diyebilirsin.")
+            return True, ""
+        if action == "turbo_boost":
+            self.bus.set_mode("turbo", 1.0)
+            self.bus.set_mode("turbo", 0.0)
+            if not self._recording:
+                asyncio.create_task(self.tts.play_turbo())
+            return True, ""
+        try:
+            return await asyncio.to_thread(self.system.run, action, arg)
+        except Exception as exc:
+            _LOG.warning("system_action_failed action=%s err=%s", action, exc)
+            return False, fill(t("Komut çalışmadı, @ad."))
+
+    async def _finish_focus(self) -> str:
+        if self._focus_timer is not None:
+            self._focus_timer.cancel()
+            self._focus_timer = None
+        report, _held = self.focus.stop()
+        tg_held, self._tg_held = self._tg_held, []
+        await asyncio.to_thread(self.rgb.set_focus, False)
+        if tg_held and self.telegram.is_session_active(600.0):
+            await self.telegram.send_proactive(t("Takip sırasında gelenler:\n") + "\n\n".join(tg_held), voice=False)
+        return report
+
+    async def _end_focus(self) -> None:
+        self._focus_timer = None
+        report = await self._finish_focus()
+        if not self._recording:
+            await self.tts.speak_desktop(report)
+
+    def _brief_state_path(self) -> Path:
+        return (self._config_path or default_config_path()).parent / "state.json"
+
+    def _claim_brief_today(self) -> bool:
+        path = self._brief_state_path()
+        try:
+            state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        except (OSError, json.JSONDecodeError):
+            state = {}
+        today = date.today().isoformat()
+        if state.get("last_brief") == today:
+            return False
+        state["last_brief"] = today
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state), encoding="utf-8")
+        return True
+
+    async def _morning_brief(self) -> None:
+        try:
+            resp = await self.orchestrator.handle_input(t(_BRIEF_PROMPT), origin="brief")
+        except Exception as exc:
+            _LOG.warning("brief_failed err=%s", exc)
+            return
+        if not resp.spoken_text:
+            return
+        await self.telegram.send_proactive(resp.spoken_text, voice=False)
+        if not self._recording:
+            self._caption_reply(resp.spoken_text)
+            await self.tts.speak_desktop(resp.spoken_text)
+
+    def _on_approval_request(self, req_id: str, summary: str) -> None:
+        self._schedule(self.telegram.send_approval_request(req_id, summary))
+
+    def _on_hotkey_trigger(self) -> None:
+        with self._rec_lock:
+            if not self._recording:
+                self._pending_attachments = []
+                self._start_recording()
+                return
+        self._finish_recording()
+
+    def _on_screen_hotkey(self) -> None:
+        with self._rec_lock:
+            if not self._recording:
+                try:
+                    self._pending_attachments = [str(capture_screen())]
+                except Exception as exc:
+                    _LOG.warning("screen_capture_failed err=%s", exc)
+                    self._pending_attachments = []
+                self._start_recording()
+                return
+        self._finish_recording()
+
+    def _start_recording(self) -> None:
+        if self.tts.is_busy:
+            self.tts.stop_playback()
+        self._recording = True
+        self.bus.wake("mic")
+        self.bus.set_state(KittState.LISTENING, "mic")
+        self._recorder.start()
+        self._schedule(self.brain.warm_up())
+        self._schedule(self.tts.warm_up())
+        self._schedule(asyncio.to_thread(self.stt.warm_up))
+
+    def _finish_recording(self) -> None:
+        with self._rec_lock:
+            if not self._recording:
+                return
+            self._recording = False
+            wav_path = self._recorder.stop()
+            attachments, self._pending_attachments = self._pending_attachments, []
+        if wav_path is None and not attachments:
+            self.bus.set_state(KittState.IDLE, "")
+            if getattr(self._recorder, "silent", False):
+                self._schedule(self._mic_silent_notice())
+            return
+        self.bus.set_state(KittState.THINKING, "stt")
+        self._schedule(self._handle_desktop_wav(wav_path, attachments))
+
+
+    async def _handle_desktop_wav(self, wav_path: Path | None, attachments: list[str] | None = None) -> None:
+        transcript = ""
+        if wav_path is not None:
+            try:
+                transcript = await asyncio.to_thread(self.stt.transcribe_file, wav_path)
+            except Exception as exc:
+                self.bus.set_state(KittState.ERROR, str(exc))
+                return
+            finally:
+                if wav_path.exists():
+                    try:
+                        wav_path.unlink()
+                    except OSError:
+                        pass
+        if not transcript and attachments:
+            transcript = t(_SCREEN_PROMPT)
+        if not transcript:
+            self.bus.set_state(KittState.IDLE, "")
+            return
+        if self._caption is not None:
+            self._caption.user(transcript)
+        quip = self._quip(self.quips.on_user_input(datetime.now(), self.orchestrator.persona))
+        ack_task = asyncio.create_task(self.tts.play_ack())
+        resp_task = asyncio.create_task(
+            self.orchestrator.handle_input(transcript, origin="desktop", attachments=attachments)
+        )
+        cue_task = asyncio.create_task(self._waiting_cues(resp_task, ack_task))
+        try:
+            resp = await resp_task
+            for task in (ack_task, cue_task):
+                try:
+                    await task
+                except Exception as exc:
+                    _LOG.warning("cue_failed err=%s", exc)
+            if resp.spoken_text and not self._recording:
+                self._caption_reply(resp.spoken_text + quip)
+                await self.tts.speak_desktop(resp.spoken_text + quip)
+        except Exception as exc:
+            for task in (ack_task, cue_task):
+                if not task.done():
+                    task.cancel()
+            self.bus.set_state(KittState.ERROR, str(exc))
+
+    async def _waiting_cues(self, work: asyncio.Task, ack_task: asyncio.Task) -> int:
+        try:
+            await ack_task
+        except Exception:
+            pass
+
+        async def play(index: int) -> None:
+            phrase = self.tts.wait_phrase(index)
+            if phrase:
+                self._caption_reply(phrase)
+            await self.tts.play_wait(index, phrase)
+
+        return await waiting_cues(work, play, allowed=lambda: not self._recording)
+
+    async def _idle_watch(self) -> None:
+        while not self._stop_bg.is_set():
+            await asyncio.sleep(3.0)
+            scanning = self.bus.mode("scan") >= 0.5
+            minutes = float(self.cfg.scanner_idle_minutes)
+            try:
+                idle = idle_seconds()
+            except Exception:
+                return
+            calm = (
+                self.bus.current_state == KittState.IDLE
+                and not self.tts.is_busy
+                and not self._recording
+                and self.bus.mode("party") < 0.5
+            )
+            if not scanning and minutes > 0 and idle >= minutes * 60.0 and calm:
+                self.bus.set_mode("scan", 1.0)
+            elif scanning and (idle < 3.0 or not calm):
+                self.bus.set_mode("scan", 0.0)
+
+    async def _vram_janitor(self) -> None:
+        ticks = 0
+        while not self._stop_bg.is_set():
+            await asyncio.sleep(10.0)
+            ticks += 1
+            if self.cfg.openrgb_enabled and not self.rgb.is_connected:
+                try:
+                    ok = await asyncio.to_thread(self.rgb.connect)
+                    if ok:
+                        _LOG.info("openrgb_reconnected")
+                except Exception:
+                    pass
+            if ticks % 6 == 0:
+                keep = float(self.cfg.tts_keep_loaded_minutes)
+                if keep > 0:
+                    self.tts.release_vram_if_idle(keep * 60.0)
+
+    def _bg_main(self) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+
+        async def _boot() -> None:
+            if self.cfg.openrgb_enabled:
+                try:
+                    ok = await asyncio.to_thread(self.rgb.connect)
+                    _LOG.info("openrgb_connect ok=%s", ok)
+                except Exception as exc:
+                    _LOG.warning("openrgb_connect err=%s", exc)
+            if self.cfg.telegram_token and int(self.cfg.allowed_user_id) > 0:
+                try:
+                    await self.telegram.start()
+                except Exception as exc:
+                    _LOG.exception("telegram_boot_failed err=%s", exc)
+            self._vram_task = asyncio.create_task(self._vram_janitor())
+            self._idle_task = asyncio.create_task(self._idle_watch())
+            asyncio.create_task(self.brain.warm_up())
+            if self.cfg.morning_brief_enabled and self._claim_brief_today():
+                asyncio.create_task(self._morning_brief())
+
+        loop.run_until_complete(_boot())
+        self._bg_ready.set()
+        try:
+            loop.run_forever()
+        finally:
+            try:
+                loop.run_until_complete(asyncio.wait_for(self.agents.cancel_all(), 8.0))
+            except Exception:
+                pass
+            try:
+                loop.run_until_complete(asyncio.wait_for(self.brain.close(), 3.0))
+            except Exception:
+                pass
+            if self._vram_task is not None:
+                self._vram_task.cancel()
+            if self._idle_task is not None:
+                self._idle_task.cancel()
+            self.party.stop()
+            try:
+                loop.run_until_complete(self.telegram.stop())
+            except Exception:
+                pass
+            loop.close()
+
+    def start_background(self) -> None:
+        self._bg_ready.clear()
+        self._stop_bg.clear()
+        self._bg_thread = threading.Thread(target=self._bg_main, daemon=True)
+        self._bg_thread.start()
+        self._bg_ready.wait(timeout=5.0)
+        if self._register_hotkey:
+            try:
+                self._hotkey = HotkeyListener(self.cfg.hotkey, self._on_hotkey_trigger)
+                self._hotkey.start()
+            except Exception:
+                self._hotkey = None
+            self._register_screen_hotkey(self.cfg.screen_hotkey)
+
+    def _register_screen_hotkey(self, spec: str) -> None:
+        if self._screen_hotkey is not None:
+            self._screen_hotkey.stop()
+            self._screen_hotkey = None
+        try:
+            self._screen_hotkey = HotkeyListener(spec, self._on_screen_hotkey, hotkey_id=2)
+            self._screen_hotkey.start()
+        except Exception as exc:
+            _LOG.warning("screen_hotkey_failed err=%s", exc)
+            self._screen_hotkey = None
+
+    def open_settings(self) -> None:
+        dlg = SettingsDialog(self.cfg, on_saved=self._on_settings_saved)
+        dlg.exec()
+
+    def _on_settings_saved(self, updated: KittConfig) -> None:
+        prev = self.cfg
+        self.cfg = updated
+        set_language(updated.language)
+        set_user_name(updated.user_name)
+        save_config(updated, self._config_path)
+        self._schedule(self.brain.close())
+        self.brain = create_brain(updated)
+        self.stt.set_engine(updated.stt_engine)
+        self.obsidian.update_vault(updated.obsidian_vault_path)
+        self.memory.update_vault(updated.obsidian_vault_path)
+        self.system.update_shortcuts(updated.app_shortcuts)
+        self.agents.update_config(updated)
+        self.orchestrator.update_config(updated, self.brain)
+        self.tts.update_config(updated)
+        self.rgb.update_config(updated)
+        if updated.openrgb_enabled and not self.rgb.is_connected:
+            self._schedule(asyncio.to_thread(self.rgb.connect))
+        self.telegram.update_config(updated)
+        if (
+            updated.telegram_token != prev.telegram_token
+            or int(updated.allowed_user_id) != int(prev.allowed_user_id)
+        ):
+            async def _restart_tg() -> None:
+                try:
+                    await self.telegram.stop()
+                    await self.telegram.start()
+                except Exception as exc:
+                    _LOG.exception("telegram_restart_failed err=%s", exc)
+
+            self._schedule(_restart_tg())
+        if self._register_hotkey and updated.hotkey != prev.hotkey:
+            if self._hotkey is not None:
+                self._hotkey.stop()
+            try:
+                self._hotkey = HotkeyListener(updated.hotkey, self._on_hotkey_trigger)
+                self._hotkey.start()
+            except Exception:
+                self._hotkey = None
+        if self._register_hotkey and updated.screen_hotkey != prev.screen_hotkey:
+            self._register_screen_hotkey(updated.screen_hotkey)
+        if self._act_silent is not None and self._act_silent.isChecked() != updated.silent_mode:
+            self._act_silent.setChecked(updated.silent_mode)
+        if self._orb is not None:
+            self._orb.set_always_on_top(updated.orb_always_on_top)
+            if updated.orb_visible:
+                self._orb.show()
+            else:
+                self._orb.hide()
+        self._sync_pet(updated)
+        if self._caption is not None:
+            self._caption.set_enabled(updated.captions_enabled or updated.silent_mode)
+        if updated.silent_mode:
+            self.tts.stop_playback()
+        if self._hud is not None:
+            self._hud.vault = updated.obsidian_vault_path
+        if (updated.google_client_path, updated.google_calendar_id) != (prev.google_client_path, prev.google_calendar_id):
+            self.calendar = GoogleCalendar(updated.google_client_path, updated.google_calendar_id)
+            self.calendar_actions.update(self.calendar)
+
+    def _sync_pet(self, cfg: KittConfig) -> None:
+        if cfg.pet_enabled and self._pet is None:
+            try:
+                self._pet = PetWindow(self.bus, load_sprites(SPRITES_PATH))
+            except (OSError, ValueError, KeyError) as exc:
+                _LOG.warning("pet_load_failed err=%s", exc)
+                return
+        if self._pet is not None:
+            self._pet.screen_name = cfg.pet_screen
+            self._pet.configure(cfg.pet_mode, float(cfg.pet_scale), float(cfg.pet_speed), cfg.pet_fights)
+            self._pet.on_command = lambda action, arg: self._set_pet(enabled=action != "pet_off", mode=arg or None)
+            self._pet.on_screen = self._save_pet_screen
+            self._pet.setVisible(cfg.pet_enabled)
+
+    def _save_pet_screen(self, name: str) -> None:
+        self.cfg.pet_screen = name
+        save_config(self.cfg, self._config_path)
+
+    def _set_pet(self, enabled: bool | None = None, mode: str | None = None) -> None:
+        if enabled is not None:
+            self.cfg.pet_enabled = enabled
+        if mode is not None:
+            self.cfg.pet_mode = mode
+        save_config(self.cfg, self._config_path)
+        if self._gui is not None:
+            self._gui.call.emit(lambda: self._sync_pet(self.cfg))
+
+    async def _mic_silent_notice(self) -> None:
+        _LOG.warning("mic_silent")
+        text = fill(t("Mikrofondan ses gelmiyor, @ad. Windows'ta sessize alınmış ya da seviyesi kısık olabilir."))
+        self._caption_reply(text)
+        await self.tts.speak_desktop(text)
+
+    def _on_timer_done(self, label: str) -> None:
+        text = fill(t("Süre doldu: {label}, @ad.", label=label)) if label else fill(t("Süre doldu, @ad."))
+        self._caption_reply(text)
+        if not self._recording:
+            self._schedule(self.tts.speak_desktop(text))
+
+    def _caption_reply(self, text: str) -> None:
+        if self._caption is not None:
+            self._caption.reply(text)
+
+    def _toggle_captions(self) -> None:
+        self.cfg.captions_enabled = not self.cfg.captions_enabled
+        save_config(self.cfg, self._config_path)
+        if self._caption is not None:
+            self._caption.set_enabled(self.cfg.captions_enabled or self.cfg.silent_mode)
+
+    def set_silent(self, on: bool) -> None:
+        on = bool(on)
+        self.cfg.silent_mode = on
+        self.tts.silent = on
+        save_config(self.cfg, self._config_path)
+        if on and self.tts.is_busy:
+            self.tts.stop_playback()
+        _LOG.info("silent_mode on=%s", on)
+
+        def _ui() -> None:
+            if self._caption is not None:
+                self._caption.set_enabled(self.cfg.captions_enabled or on)
+                self._caption.reply(t("Sessiz mod açık, yazıyla yanıt veriyorum.") if on else t("Sessiz mod kapalı."))
+            if self._act_silent is not None and self._act_silent.isChecked() != on:
+                self._act_silent.setChecked(on)
+
+        if self._gui is not None:
+            self._gui.call.emit(_ui)
+        else:
+            _ui()
+
+    def _toggle_silent(self) -> None:
+        self.set_silent(not self.cfg.silent_mode)
+
+    def _toggle_pet(self) -> None:
+        self.cfg.pet_enabled = not self.cfg.pet_enabled
+        save_config(self.cfg, self._config_path)
+        self._sync_pet(self.cfg)
+
+    def _on_files_dropped(self, paths: list[str]) -> None:
+        added = self.orchestrator.attach_files(paths)
+        if not added:
+            return
+        names = ", ".join(Path(p).name for p in added[:3])
+        if len(added) > 3:
+            names += f" (+{len(added) - 3})"
+        _LOG.info("orb_files_attached count=%d total=%d", len(added), len(self.orchestrator.context_files()))
+        self.bus.wake("drop")
+        total = len(self.orchestrator.context_files())
+        if self._tray is not None:
+            self._tray.setToolTip(t("K.I.T.T. ({total} bağlam dosyası)", total=total))
+            self._tray.showMessage("K.I.T.T.", t("Konuşma bağlamına eklendi: {names}", names=names))
+
+    def _on_clear_context(self) -> None:
+        self.orchestrator.clear_context_files()
+        if self._tray is not None:
+            self._tray.setToolTip("K.I.T.T.")
+            self._tray.showMessage("K.I.T.T.", t("Bağlam dosyaları temizlendi."))
+
+    def _toggle_orb(self) -> None:
+        if self._orb is None:
+            return
+        if self._orb.isVisible():
+            self._orb.hide()
+        else:
+            self._orb.show()
+
+    def run(self) -> int:
+        qt_app = QApplication.instance() or QApplication(sys.argv)
+        qt_app.setQuitOnLastWindowClosed(False)
+        self._orb = OrbWindow(
+            self.cfg,
+            self.bus,
+            on_open_settings=self.open_settings,
+            on_quit=self.shutdown,
+            on_files_dropped=self._on_files_dropped,
+            context_files_provider=self.orchestrator.context_files,
+            on_clear_context=self._on_clear_context,
+            silent_provider=lambda: self.cfg.silent_mode,
+            on_toggle_silent=self.set_silent,
+        )
+        if self.cfg.orb_visible:
+            self._orb.show()
+        self._gui = _GuiCall()
+        self._sync_pet(self.cfg)
+        self._hud = HudManager(self.bus, self.agents.list_tasks)
+        self._hud.vault = self.cfg.obsidian_vault_path
+        self._hud.on_timer_done = self._on_timer_done
+        self._hud.on_calendar_delete = lambda event_id: self._schedule(self._confirm_calendar_delete(event_id))
+        self._caption = CaptionBar(self.bus)
+        self._caption.set_enabled(self.cfg.captions_enabled or self.cfg.silent_mode)
+        self.bus.set_state(KittState.BOOT, "startup")
+        QTimer.singleShot(1800, lambda: self.bus.set_state(KittState.IDLE, ""))
+
+        tray = QSystemTrayIcon(_build_tray_icon(), qt_app)
+        tray.setToolTip("K.I.T.T.")
+        menu = QMenu()
+        act_orb = QAction(t("Orb Göster / Gizle"), menu)
+        act_pet = QAction(t("Pet Aç / Kapat"), menu)
+        act_pet.triggered.connect(self._toggle_pet)
+        act_cap = QAction(t("Konuşma Yazısı Aç / Kapat"), menu)
+        act_cap.triggered.connect(self._toggle_captions)
+        act_silent = QAction(t("Sessiz Mod"), menu)
+        act_silent.setCheckable(True)
+        act_silent.setChecked(self.cfg.silent_mode)
+        act_silent.triggered.connect(self.set_silent)
+        self._act_silent = act_silent
+        act_set = QAction(t("Ayarlar"), menu)
+        act_quit = QAction(t("Çıkış"), menu)
+        act_orb.triggered.connect(self._toggle_orb)
+        act_set.triggered.connect(self.open_settings)
+        act_quit.triggered.connect(self.shutdown)
+        menu.addAction(act_orb)
+        menu.addAction(act_pet)
+        menu.addAction(act_cap)
+        menu.addAction(act_silent)
+        menu.addAction(act_set)
+        menu.addSeparator()
+        menu.addAction(act_quit)
+        tray.setContextMenu(menu)
+        tray.show()
+        self._tray = tray
+
+        self.start_background()
+        try:
+            return int(qt_app.exec())
+        finally:
+            self.shutdown()
+
+    def shutdown(self) -> None:
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
+        self._stop_bg.set()
+        if self._hotkey is not None:
+            self._hotkey.stop()
+            self._hotkey = None
+        if self._screen_hotkey is not None:
+            self._screen_hotkey.stop()
+            self._screen_hotkey = None
+        if self._loop is not None and self._loop.is_running():
+            self._loop.call_soon_threadsafe(self._loop.stop)
+        if self._bg_thread is not None and self._bg_thread.is_alive():
+            self._bg_thread.join(timeout=15.0)
+        self.rgb.close()
+        self.stt.close()
+        if self._orb is not None:
+            self._orb.close()
+        if self._pet is not None:
+            self._pet.close()
+        if self._hud is not None:
+            self._hud.close()
+        if self._caption is not None:
+            self._caption.close()
+        if self._tray is not None:
+            self._tray.hide()
+        qt_app = QApplication.instance()
+        if qt_app is not None:
+            qt_app.quit()
+
+
+class _GuiCall(QObject):
+    call = pyqtSignal(object)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.call.connect(lambda fn: fn())
+
+
+def norm_pet_mode(text: str) -> str | None:
+    t = text.strip().lower().translate(str.maketrans("çğıöşü", "cgiosu"))
+    if not t:
+        return None
+    if "iki" in t or "hep" in t or "both" in t:
+        return "ikisi"
+    if "kisili" in t or "persona" in t or "mod" in t:
+        return "persona"
+    if "karr" in t:
+        return "karr"
+    if "kitt" in t:
+        return "kitt"
+    return t if t in PET_MODES else None
+
+
+def main() -> int:
+    _setup_logging()
+    return KittApplication().run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

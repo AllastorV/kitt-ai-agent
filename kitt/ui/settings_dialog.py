@@ -1,0 +1,591 @@
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from dataclasses import replace
+from typing import Callable
+
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from kitt.config import KittConfig
+from kitt.core.gcal import CalendarError, GoogleCalendar
+from kitt.core.i18n import LANGUAGES, t
+from kitt.core.rules import default_rules, hard_rules, read_rules_text, save_rules_text
+from kitt.ui.range_slider import RangeSlider
+
+_HARDWARE_QSS = """
+QDialog {
+    background-color: #111317;
+    color: #DCE1E8;
+    font-family: "Segoe UI";
+    font-size: 12px;
+}
+QTabWidget::pane {
+    border: 1px solid #262B34;
+    background-color: #161920;
+    padding: 10px;
+}
+QTabBar::tab {
+    background-color: #111317;
+    color: #8A93A2;
+    border: 1px solid #262B34;
+    border-bottom: none;
+    padding: 7px 14px;
+    margin-right: 2px;
+}
+QTabBar::tab:selected {
+    background-color: #161920;
+    color: #F0F3F8;
+    border-top: 2px solid #C41E28;
+}
+QLineEdit, QComboBox, QSpinBox {
+    background-color: #0D0F13;
+    color: #E6EAF0;
+    border: 1px solid #2B313C;
+    padding: 5px 8px;
+}
+QGroupBox {
+    border: 1px solid #262B34;
+    margin-top: 14px;
+    padding: 10px 10px 8px 10px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 8px;
+    padding: 0 4px;
+    color: #8A93A2;
+    letter-spacing: 1px;
+}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
+    border: 1px solid #C41E28;
+}
+QCheckBox {
+    spacing: 8px;
+    color: #DCE1E8;
+}
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #3A4250;
+    background-color: #0D0F13;
+}
+QCheckBox::indicator:checked {
+    background-color: #C41E28;
+    border: 1px solid #E03540;
+}
+QPushButton {
+    background-color: #1B2029;
+    color: #E6EAF0;
+    border: 1px solid #313846;
+    padding: 6px 14px;
+}
+QPushButton:hover {
+    border: 1px solid #C41E28;
+}
+QPushButton#primaryBtn {
+    background-color: #8C141C;
+    border: 1px solid #C41E28;
+    color: #FFFFFF;
+}
+QPushButton#primaryBtn:hover {
+    background-color: #A81922;
+}
+"""
+
+
+class SettingsDialog(QDialog):
+    _sig_calendar = pyqtSignal(str)
+
+    def __init__(self, cfg: KittConfig, on_saved: Callable[[KittConfig], None]) -> None:
+        super().__init__()
+        self._cfg = cfg
+        self._on_saved = on_saved
+        self.setWindowTitle(t("K.I.T.T. — Sistem Ayarları"))
+        self.setMinimumWidth(520)
+        check = (Path(__file__).parent / "check.svg").as_posix()
+        self.setStyleSheet(_HARDWARE_QSS + f"QCheckBox::indicator:checked {{ image: url({check}); }}")
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 14)
+        root.setSpacing(10)
+
+        header = QLabel(t("K.I.T.T.  |  KOMUTA YAPILANDIRMASI"))
+        header.setStyleSheet("color: #DCE1E8; font-weight: 600; letter-spacing: 1px;")
+        root.addWidget(header)
+
+        scanner = QFrame()
+        scanner.setFixedHeight(2)
+        scanner.setStyleSheet(
+            "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+            "stop:0 #260A0D, stop:0.5 #D41E28, stop:1 #260A0D);"
+        )
+        root.addWidget(scanner)
+
+        tabs = QTabWidget()
+        root.addWidget(tabs)
+
+        tab_general, v_general = self._page()
+        f_basic = self._group(v_general, None)
+        self._cmb_lang = QComboBox()
+        for key, label in LANGUAGES.items():
+            self._cmb_lang.addItem(label, key)
+        self._cmb_lang.setCurrentIndex(max(0, self._cmb_lang.findData(cfg.language)))
+        self._cmb_lang.setToolTip(t("Yeniden başlatınca menülere de uygulanır"))
+        self._txt_user = QLineEdit(cfg.user_name)
+        self._txt_user.setPlaceholderText(t("Boş bırakılırsa adla hitap etmez"))
+        self._chk_brief = QCheckBox(t("Günün ilk açılışında sabah özeti ver"))
+        self._chk_brief.setChecked(cfg.morning_brief_enabled)
+        self._chk_cap = QCheckBox(t("Söylediklerini ve yanıtları ekranın üstünde göster"))
+        self._chk_cap.setChecked(cfg.captions_enabled)
+        f_basic.addRow(t("Dil / Language:"), self._cmb_lang)
+        f_basic.addRow(t("Hitap Adı:"), self._txt_user)
+        f_basic.addRow("", self._chk_brief)
+        f_basic.addRow("", self._chk_cap)
+
+        f_voice = self._group(v_general, t("Ses"))
+        ref_row = QHBoxLayout()
+        self._txt_ref = QLineEdit(cfg.voice_ref_path)
+        self._txt_ref.setPlaceholderText(t("Klonlanacak sesin .wav dosyası (boşsa modelin varsayılan sesi)"))
+        btn_browse = QPushButton(t("Seç"))
+        btn_browse.clicked.connect(self._browse_ref)
+        ref_row.addWidget(self._txt_ref)
+        ref_row.addWidget(btn_browse)
+        self._chk_fx = QCheckBox(t("K.I.T.T. robotik/glitch ses filtresi"))
+        self._chk_fx.setChecked(cfg.voice_fx_enabled)
+        f_voice.addRow(t("Referans Ses (WAV):"), ref_row)
+        f_voice.addRow("", self._chk_fx)
+        self._chk_silent = QCheckBox(t("Sessiz mod: sesli yanıt yok, sadece yazı"))
+        self._chk_silent.setChecked(cfg.silent_mode)
+        f_voice.addRow("", self._chk_silent)
+        self._cmb_stt = self._choice(
+            cfg.stt_engine,
+            [
+                ("Otomatik", "auto"),
+                ("Whisper sunucusu (hızlı)", "server"),
+                ("Whisper komut satırı", "cli"),
+                ("faster-whisper", "faster-whisper"),
+            ],
+        )
+        self._spn_tts_keep = QSpinBox()
+        self._spn_tts_keep.setRange(0, 240)
+        self._spn_tts_keep.setSuffix(t(" dk"))
+        self._spn_tts_keep.setSpecialValueText(t("Hep açık"))
+        self._spn_tts_keep.setValue(int(round(float(cfg.tts_keep_loaded_minutes))))
+        f_voice.addRow(t("Konuşma Tanıma:"), self._cmb_stt)
+        f_voice.addRow(t("Ses Modelini Açık Tut:"), self._spn_tts_keep)
+
+        f_keys = self._group(v_general, t("Kısayollar"))
+        self._txt_hotkey = QLineEdit(cfg.hotkey)
+        self._txt_screen_hotkey = QLineEdit(cfg.screen_hotkey)
+        f_keys.addRow(t("Mikrofon:"), self._txt_hotkey)
+        f_keys.addRow(t("Ekrana Bak:"), self._txt_screen_hotkey)
+        v_general.addStretch(1)
+        tabs.addTab(tab_general, t("Genel"))
+
+        tab_brain, v_brain = self._page()
+        f_brain = self._group(v_brain, None)
+        self._cmb_brain = QComboBox()
+        self._cmb_brain.addItems(["antigravity", "claude", "anthropic", "codex", "ollama"])
+        self._cmb_brain.setCurrentText(cfg.manager_brain)
+        agents_row = QHBoxLayout()
+        self._chk_agy = QCheckBox("Antigravity")
+        self._chk_agy.setChecked(cfg.enabled_agents.get("antigravity", True))
+        self._chk_claude = QCheckBox("Claude Code")
+        self._chk_claude.setChecked(cfg.enabled_agents.get("claude", True))
+        self._chk_codex = QCheckBox("Codex")
+        self._chk_codex.setChecked(cfg.enabled_agents.get("codex", False))
+        for chk in (self._chk_agy, self._chk_claude, self._chk_codex):
+            agents_row.addWidget(chk)
+        agents_row.addStretch(1)
+        self._txt_agy_model = QLineEdit(cfg.antigravity_model)
+        self._chk_agy.toggled.connect(self._txt_agy_model.setEnabled)
+        self._txt_agy_model.setEnabled(self._chk_agy.isChecked())
+        self._spn_conc = QSpinBox()
+        self._spn_conc.setRange(1, 4)
+        self._spn_conc.setValue(int(cfg.max_concurrent_agents))
+        self._txt_vault = QLineEdit(cfg.obsidian_vault_path)
+        f_brain.addRow(t("Yönetici Beyin:"), self._cmb_brain)
+        f_brain.addRow(t("Bağlı Ajanlar:"), agents_row)
+        f_brain.addRow(t("Antigravity Modeli:"), self._txt_agy_model)
+        f_brain.addRow(t("Eşzamanlı Ajan Limiti:"), self._spn_conc)
+        f_brain.addRow(t("Obsidian Vault:"), self._txt_vault)
+
+        f_speed = self._group(v_brain, t("Hız"))
+        self._chk_persist = QCheckBox(t("Beyni açık tut (daha hızlı yanıt)"))
+        self._chk_persist.setChecked(cfg.brain_persistent)
+        self._cmb_claude_model = self._choice(
+            cfg.claude_model,
+            [("Varsayılan", ""), ("Haiku (en hızlı)", "haiku"), ("Sonnet", "sonnet"), ("Opus", "opus")],
+        )
+        self._cmb_api_model = self._choice(
+            cfg.api_model,
+            [
+                ("Opus 5.5", "claude-opus-5-5"),
+                ("Sonnet 5.5", "claude-sonnet-5-5"),
+                ("Haiku 5.5 (en hızlı)", "claude-haiku-5-5"),
+            ],
+        )
+        self._cmb_effort = self._choice(
+            cfg.api_effort, [("Düşük (hızlı)", "low"), ("Orta", "medium"), ("Yüksek", "high")]
+        )
+        self._txt_ollama_keep = QLineEdit(cfg.ollama_keep_alive)
+        self._spn_hist = QSpinBox()
+        self._spn_hist.setRange(1, 12)
+        self._spn_hist.setValue(int(cfg.brain_history_turns))
+        claude_rows = [
+            self._row(f_speed, "", self._chk_persist),
+            self._row(f_speed, t("Claude Modeli:"), self._cmb_claude_model),
+        ]
+        api_rows = [
+            self._row(f_speed, t("API Modeli:"), self._cmb_api_model),
+            self._row(f_speed, t("Düşünme Derinliği:"), self._cmb_effort),
+        ]
+        ollama_rows = [self._row(f_speed, t("Ollama Bellekte Tutma:"), self._txt_ollama_keep)]
+        f_speed.addRow(t("Hatırlanan Tur:"), self._spn_hist)
+
+        def _brain_rows(name: str) -> None:
+            for rows, key in ((claude_rows, "claude"), (api_rows, "anthropic"), (ollama_rows, "ollama")):
+                for row in rows:
+                    f_speed.setRowVisible(row, name == key)
+
+        self._cmb_brain.currentTextChanged.connect(_brain_rows)
+        _brain_rows(self._cmb_brain.currentText())
+        v_brain.addStretch(1)
+        tabs.addTab(tab_brain, t("Beyin"))
+
+        tab_links, v_links = self._page()
+        f_tg = self._group(v_links, "Telegram")
+        self._txt_token = QLineEdit(cfg.telegram_token)
+        self._txt_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self._txt_uid = QLineEdit(str(cfg.allowed_user_id or ""))
+        self._chk_tg_voice = QCheckBox(t("Varsayılan olarak K.I.T.T. sesiyle yanıtla"))
+        self._chk_tg_voice.setChecked(cfg.telegram_voice_enabled)
+        f_tg.addRow("Bot Token:", self._txt_token)
+        f_tg.addRow(t("İzinli User ID:"), self._txt_uid)
+        f_tg.addRow("", self._chk_tg_voice)
+
+        f_cal = self._group(v_links, t("Google Takvim"))
+        cal_row = QHBoxLayout()
+        self._txt_gclient = QLineEdit(cfg.google_client_path)
+        self._txt_gclient.setPlaceholderText(t("Google Cloud'dan indirilen OAuth istemci .json dosyası"))
+        btn_gclient = QPushButton(t("Seç"))
+        btn_gclient.clicked.connect(self._browse_gclient)
+        cal_row.addWidget(self._txt_gclient)
+        cal_row.addWidget(btn_gclient)
+        self._txt_gcal_id = QLineEdit(cfg.google_calendar_id)
+        self._lbl_gcal = QLabel()
+        conn_row = QHBoxLayout()
+        self._btn_gcal_connect = QPushButton(t("Bağlan"))
+        self._btn_gcal_connect.clicked.connect(self._connect_calendar)
+        btn_gcal_off = QPushButton(t("Bağlantıyı Kes"))
+        btn_gcal_off.clicked.connect(self._disconnect_calendar)
+        conn_row.addWidget(self._lbl_gcal, 1)
+        conn_row.addWidget(self._btn_gcal_connect)
+        conn_row.addWidget(btn_gcal_off)
+        f_cal.addRow(t("İstemci Dosyası:"), cal_row)
+        f_cal.addRow(t("Takvim Kimliği:"), self._txt_gcal_id)
+        f_cal.addRow(t("Durum:"), conn_row)
+        v_links.addStretch(1)
+        tabs.addTab(tab_links, t("Bağlantılar"))
+        self._sig_calendar.connect(self._on_calendar_result)
+        self._refresh_calendar_status()
+
+        tab_look, v_look = self._page()
+        f_orb = self._group(v_look, "Orb")
+        self._chk_orb_vis = QCheckBox(t("Masaüstünde Orb görünür"))
+        self._chk_orb_vis.setChecked(cfg.orb_visible)
+        self._chk_orb_top = QCheckBox(t("Her zaman üstte"))
+        self._chk_orb_top.setChecked(cfg.orb_always_on_top)
+        self._chk_orb_vis.toggled.connect(self._chk_orb_top.setEnabled)
+        self._chk_orb_top.setEnabled(self._chk_orb_vis.isChecked())
+        orb_row = QHBoxLayout()
+        orb_row.addWidget(self._chk_orb_vis)
+        orb_row.addWidget(self._chk_orb_top)
+        orb_row.addStretch(1)
+        f_orb.addRow(orb_row)
+
+        f_pet = self._group(v_look, t("Arabalar"))
+        self._chk_pet = QCheckBox(t("Görev çubuğunda K.I.T.T. ve K.A.R.R. arabaları"))
+        self._chk_pet.setChecked(cfg.pet_enabled)
+        self._cmb_pet_mode = self._choice(cfg.pet_mode, (("İkisi (kavga eder)", "ikisi"), ("O anki kişiliğe göre tek araba", "persona"), ("Yalnız K.I.T.T.", "kitt"), ("Yalnız K.A.R.R.", "karr")))
+        self._cmb_pet_scale = self._choice(float(cfg.pet_scale), (("Küçük (%50)", 0.5), ("Normal (%100)", 1.0), ("Büyük (%200)", 2.0)))
+        self._cmb_pet_speed = self._choice(float(cfg.pet_speed), (("Yavaş", 0.6), ("Normal", 1.0), ("Hızlı", 1.6)))
+        self._cmb_pet_fights = self._choice(cfg.pet_fights, (("Kapalı", "kapali"), ("Az", "az"), ("Normal", "normal"), ("Sık", "sik")))
+        size_row = QHBoxLayout()
+        size_row.addWidget(self._cmb_pet_scale)
+        size_row.addWidget(self._cmb_pet_speed)
+        f_pet.addRow(self._chk_pet)
+        pet_rows = [
+            self._row(f_pet, t("Mod:"), self._cmb_pet_mode),
+            self._row(f_pet, t("Boyut / Hız:"), size_row),
+            self._row(f_pet, t("Kavga:"), self._cmb_pet_fights),
+        ]
+        self._bind(self._chk_pet, f_pet, pet_rows)
+
+        f_rgb = self._group(v_look, t("Kasa Işığı (OpenRGB)"))
+        self._chk_rgb = QCheckBox(t("OpenRGB kasa ışığı senkronu"))
+        self._chk_rgb.setChecked(cfg.openrgb_enabled)
+        server_row = QHBoxLayout()
+        self._txt_rgb_host = QLineEdit(cfg.openrgb_host)
+        self._spn_rgb_port = QSpinBox()
+        self._spn_rgb_port.setRange(1, 65535)
+        self._spn_rgb_port.setValue(int(cfg.openrgb_port))
+        server_row.addWidget(self._txt_rgb_host, 1)
+        server_row.addWidget(self._spn_rgb_port)
+        self._cmb_idle_rgb = self._choice(cfg.idle_rgb_mode, (("Önceki renge dön", "restore"), ("Sabit renk", "fixed")))
+        self._idle_hex = cfg.idle_rgb_hex or "#6E1418"
+        self._btn_idle_color = QPushButton()
+        self._btn_idle_color.clicked.connect(self._pick_idle_color)
+        idle_row = QHBoxLayout()
+        idle_row.addWidget(self._cmb_idle_rgb, 1)
+        idle_row.addWidget(self._btn_idle_color)
+        self._cmb_party_rgb = self._choice(cfg.party_rgb_mode, (("Renk döngüsü", "cycle"), ("Tek renk", "single")))
+        self._party_hex = cfg.party_rgb_hex or "#D41E28"
+        self._btn_party_color = QPushButton()
+        self._btn_party_color.clicked.connect(self._pick_party_color)
+        party_row = QHBoxLayout()
+        party_row.addWidget(self._cmb_party_rgb, 1)
+        party_row.addWidget(self._btn_party_color)
+        self._rng_party = RangeSlider(0, 100, int(cfg.party_rgb_min_brightness), int(cfg.party_rgb_max_brightness))
+        self._lbl_party_range = QLabel()
+        self._lbl_party_range.setMinimumWidth(78)
+        self._rng_party.valuesChanged.connect(self._sync_party_range)
+        light_row = QHBoxLayout()
+        light_row.addWidget(self._rng_party, 1)
+        light_row.addWidget(self._lbl_party_range)
+        f_rgb.addRow(self._chk_rgb)
+        rgb_rows = [
+            self._row(f_rgb, t("Bekleme:"), idle_row),
+            self._row(f_rgb, t("Parti Modu:"), party_row),
+            self._row(f_rgb, t("Parti Parlaklığı:"), light_row),
+            self._row(f_rgb, t("Sunucu:"), server_row),
+        ]
+        self._bind(self._chk_rgb, f_rgb, rgb_rows)
+        self._cmb_idle_rgb.currentIndexChanged.connect(self._sync_rgb)
+        self._cmb_party_rgb.currentIndexChanged.connect(self._sync_rgb)
+        self._sync_rgb()
+        self._sync_party_range(*self._rng_party.values())
+        v_look.addStretch(1)
+        tabs.addTab(tab_look, t("Görünüm"))
+
+        tab_rules = QWidget()
+        v_rules = QVBoxLayout(tab_rules)
+        lbl_hard = QLabel(hard_rules())
+        lbl_hard.setWordWrap(True)
+        lbl_hard.setToolTip(t("Bu kurallar kodda sabittir ve değiştirilemez."))
+        self._txt_rules = QPlainTextEdit(read_rules_text())
+        self._txt_rules.setPlaceholderText(t("Her satır bir kural. # ile başlayan satırlar yok sayılır."))
+        btn_rules_reset = QPushButton(t("Varsayılana Dön"))
+        btn_rules_reset.clicked.connect(lambda: self._txt_rules.setPlainText(default_rules()))
+        v_rules.addWidget(QLabel(t("Değişmez kurallar:")))
+        v_rules.addWidget(lbl_hard)
+        v_rules.addWidget(QLabel(t("Senin kuralların (rules.md):")))
+        v_rules.addWidget(self._txt_rules, 1)
+        v_rules.addWidget(btn_rules_reset)
+        tabs.addTab(tab_rules, t("Kurallar"))
+
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        btn_cancel = QPushButton(t("Vazgeç"))
+        btn_cancel.clicked.connect(self.reject)
+        btn_save = QPushButton(t("Kaydet"))
+        btn_save.setObjectName("primaryBtn")
+        btn_save.clicked.connect(self.apply_and_save)
+        actions.addWidget(btn_cancel)
+        actions.addWidget(btn_save)
+        root.addLayout(actions)
+
+    def _page(self) -> tuple[QWidget, QVBoxLayout]:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        return page, lay
+
+    def _group(self, parent: QVBoxLayout, title: str | None) -> QFormLayout:
+        box = QGroupBox(title or "")
+        form = QFormLayout(box)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+        parent.addWidget(box)
+        return form
+
+    def _row(self, form: QFormLayout, label: str, field) -> int:
+        form.addRow(label, field)
+        return form.rowCount() - 1
+
+    def _bind(self, check: QCheckBox, form: QFormLayout, rows: list[int]) -> None:
+        def _apply(on: bool) -> None:
+            for row in rows:
+                form.setRowVisible(row, on)
+        check.toggled.connect(_apply)
+        _apply(check.isChecked())
+
+    def _choice(self, current, items) -> QComboBox:
+        box = QComboBox()
+        for label, key in items:
+            box.addItem(t(label), key)
+        box.setCurrentIndex(max(0, box.findData(current)))
+        return box
+
+    def _paint_swatch(self, button: QPushButton, hex_color: str) -> None:
+        col = QColor(hex_color)
+        if not col.isValid():
+            return
+        fg = "#0D0F12" if col.lightness() > 140 else "#FFFFFF"
+        button.setText(col.name().upper())
+        button.setStyleSheet(f"background-color: {col.name()}; color: {fg}; border: 1px solid #3A4250;")
+
+    def _sync_rgb(self, *_args) -> None:
+        self._btn_idle_color.setVisible(self._cmb_idle_rgb.currentData() == "fixed")
+        self._btn_party_color.setVisible(self._cmb_party_rgb.currentData() == "single")
+        self._paint_swatch(self._btn_idle_color, self._idle_hex)
+        self._paint_swatch(self._btn_party_color, self._party_hex)
+
+    def _sync_party_range(self, low: int, high: int) -> None:
+        self._lbl_party_range.setText(t("%{low} - %{high}", low=low, high=high))
+
+    def _pick_idle_color(self) -> None:
+        chosen = QColorDialog.getColor(QColor(self._idle_hex), self, t("Bekleme Rengi Seç"))
+        if chosen.isValid():
+            self._idle_hex = chosen.name().upper()
+            self._sync_rgb()
+
+    def _pick_party_color(self) -> None:
+        chosen = QColorDialog.getColor(QColor(self._party_hex), self, t("Parti Modu Rengi Seç"))
+        if chosen.isValid():
+            self._party_hex = chosen.name().upper()
+            self._sync_rgb()
+
+    def _browse_ref(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Referans Ses Seç", self._txt_ref.text(), t("Ses Dosyaları (*.wav *.mp3)")
+        )
+        if path:
+            self._txt_ref.setText(path)
+
+    def _calendar(self) -> GoogleCalendar:
+        return GoogleCalendar(self._txt_gclient.text().strip(), self._txt_gcal_id.text().strip() or "primary")
+
+    def _refresh_calendar_status(self) -> None:
+        cal = self._calendar()
+        if not cal.configured:
+            self._lbl_gcal.setText(t("İstemci dosyası seçilmedi"))
+        else:
+            self._lbl_gcal.setText(t("Bağlı") if cal.connected else t("Bağlı değil"))
+
+    def _browse_gclient(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, t("İstemci Dosyası Seç"), self._txt_gclient.text(), "JSON (*.json)")
+        if path:
+            self._txt_gclient.setText(path)
+            self._refresh_calendar_status()
+
+    def _connect_calendar(self) -> None:
+        cal = self._calendar()
+        if not cal.configured:
+            self._refresh_calendar_status()
+            return
+        self._btn_gcal_connect.setEnabled(False)
+        self._lbl_gcal.setText(t("Tarayıcıda Google onayı bekleniyor..."))
+
+        def _work() -> None:
+            try:
+                cal.authorize()
+                self._sig_calendar.emit("")
+            except (CalendarError, OSError, ValueError) as exc:
+                self._sig_calendar.emit(str(exc) or "error")
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_calendar_result(self, error: str) -> None:
+        self._btn_gcal_connect.setEnabled(True)
+        if error:
+            self._lbl_gcal.setText(t("Bağlanamadı: {err}", err=error))
+        else:
+            self._refresh_calendar_status()
+
+    def _disconnect_calendar(self) -> None:
+        self._calendar().disconnect()
+        self._refresh_calendar_status()
+
+    def apply_and_save(self) -> KittConfig:
+        if self._txt_rules.toPlainText().strip() != read_rules_text().strip():
+            save_rules_text(self._txt_rules.toPlainText())
+        raw_uid = self._txt_uid.text().strip()
+        uid = int(raw_uid) if raw_uid.isdigit() else 0
+        updated = replace(
+            self._cfg,
+            enabled_agents={
+                "antigravity": self._chk_agy.isChecked(),
+                "claude": self._chk_claude.isChecked(),
+                "codex": self._chk_codex.isChecked(),
+            },
+            manager_brain=self._cmb_brain.currentText(),
+            antigravity_model=self._txt_agy_model.text().strip() or "gemini-4-neon-medium",
+            max_concurrent_agents=int(self._spn_conc.value()),
+            brain_persistent=self._chk_persist.isChecked(),
+            brain_history_turns=int(self._spn_hist.value()),
+            claude_model=self._cmb_claude_model.currentData(),
+            api_model=self._cmb_api_model.currentData(),
+            api_effort=self._cmb_effort.currentData(),
+            ollama_keep_alive=self._txt_ollama_keep.text().strip(),
+            stt_engine=self._cmb_stt.currentData(),
+            tts_keep_loaded_minutes=float(self._spn_tts_keep.value()),
+            silent_mode=self._chk_silent.isChecked(),
+            obsidian_vault_path=self._txt_vault.text().strip(),
+            telegram_token=self._txt_token.text().strip(),
+            allowed_user_id=uid,
+            telegram_voice_enabled=self._chk_tg_voice.isChecked(),
+            hotkey=self._txt_hotkey.text().strip() or "ctrl+alt+k",
+            voice_ref_path=self._txt_ref.text().strip(),
+            user_name=self._txt_user.text().strip(),
+            language=self._cmb_lang.currentData(),
+            voice_fx_enabled=self._chk_fx.isChecked(),
+            screen_hotkey=self._txt_screen_hotkey.text().strip() or "ctrl+alt+s",
+            morning_brief_enabled=self._chk_brief.isChecked(),
+            orb_visible=self._chk_orb_vis.isChecked(),
+            orb_always_on_top=self._chk_orb_top.isChecked(),
+            captions_enabled=self._chk_cap.isChecked(),
+            pet_enabled=self._chk_pet.isChecked(),
+            pet_mode=self._cmb_pet_mode.currentData(),
+            pet_scale=float(self._cmb_pet_scale.currentData()),
+            pet_speed=float(self._cmb_pet_speed.currentData()),
+            pet_fights=self._cmb_pet_fights.currentData(),
+            openrgb_enabled=self._chk_rgb.isChecked(),
+            openrgb_host=self._txt_rgb_host.text().strip() or "127.0.0.1",
+            openrgb_port=int(self._spn_rgb_port.value()),
+            idle_rgb_mode=self._cmb_idle_rgb.currentData(),
+            idle_rgb_hex=self._idle_hex,
+            party_rgb_mode=self._cmb_party_rgb.currentData(),
+            party_rgb_hex=self._party_hex,
+            party_rgb_min_brightness=self._rng_party.values()[0],
+            party_rgb_max_brightness=self._rng_party.values()[1],
+            google_client_path=self._txt_gclient.text().strip(),
+            google_calendar_id=self._txt_gcal_id.text().strip() or "primary",
+        )
+        self._cfg = updated
+        self._on_saved(updated)
+        self.accept()
+        return updated

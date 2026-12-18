@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.wav
+*.ogg
+.env
+downloads/
+docs/
+bin/
+assets/previews*/
+assets/ref_*/

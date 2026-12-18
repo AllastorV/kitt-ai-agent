@@ -1,0 +1,18 @@
+--extra-index-url https://download.pytorch.org/whl/cu124
+PyQt6>=6.7
+numpy>=1.26
+pillow>=10.0
+soundfile>=0.12
+PyAudioWPatch>=0.2.12
+faster-whisper>=1.0
+chatterbox-tts>=0.1.7
+torch==2.6.0+cu124
+torchaudio==2.6.0+cu124
+python-telegram-bot>=22.0
+openrgb-python>=0.3
+pytest>=8.0
+pytest-asyncio>=0.23
+winrt-runtime>=2.0
+winrt-Windows.Foundation>=2.0
+winrt-Windows.Media.Control>=2.0
+winrt-Windows.Storage.Streams>=2.0
