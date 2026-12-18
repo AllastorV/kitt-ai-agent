@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="media/hero.png" alt="K.I.T.T. AI Agent: the voice orb, HUD panels and taskbar cars on a Windows desktop" width="100%">
+<img src="media/hero.png" alt="K.I.T.T. AI Agent: the red-eyed voice orb" width="100%">
 
 # K.I.T.T. AI Agent
 
@@ -226,7 +226,7 @@ Drag any files or folders onto the orb. They are added to the conversation conte
 
 ## HUD panels
 
-<img src="media/panels.png" alt="Timer, weather, files, notes, network, agent terminal and media panels" width="100%">
+<img src="media/panels.png" alt="Timer, weather, media, files, notes, network and agent terminal panels" width="100%">
 
 | Panel | Shows |
 |---|---|
