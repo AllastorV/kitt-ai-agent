@@ -10,7 +10,9 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
+from kitt.brain.reply_stream import SpokenReplyStream
 from kitt.core.gcal import weekday_name
 from kitt.core.i18n import language, t
 from kitt.core.naming import address_rule
@@ -872,6 +874,8 @@ _TOOL_RULE_EN = (
 
 
 class AnthropicBrain(BrainProvider):
+    streams_speech = True
+
     def __init__(self, cfg: KittConfig) -> None:
         super().__init__(cfg)
         self._client = None
@@ -927,6 +931,16 @@ class AnthropicBrain(BrainProvider):
             )
         return await client.messages.create(**kwargs)
 
+    async def _stream(self, kwargs: dict[str, object], on_speech: Callable[[str], None]):
+        client = self._get_client()
+        if kwargs["model"] in FALLBACK_MODELS or not hasattr(client.messages, "stream"):
+            return await self._create(kwargs)
+        reply = SpokenReplyStream(on_speech)
+        async with client.messages.stream(**kwargs) as stream:
+            async for text in stream.text_stream:
+                reply.feed(text)
+            return await stream.get_final_message()
+
     async def decide(
         self,
         user_text: str,
@@ -935,6 +949,7 @@ class AnthropicBrain(BrainProvider):
         enabled_agents: list[str],
         history: str = "",
         attachments: list[str] | None = None,
+        on_speech: Callable[[str], None] | None = None,
     ) -> BrainDecision:
         turn = brain_turn_prompt(user_text, vault_context, active_tasks_summary, enabled_agents, history, attachments)
         kwargs = self.request(turn)
@@ -942,7 +957,7 @@ class AnthropicBrain(BrainProvider):
         scoped = False
         with contextlib.ExitStack() as scope:
             for _ in range(MAX_TOOL_ROUNDS + 1):
-                resp = await self._create(kwargs)
+                resp = await (self._stream(kwargs, on_speech) if on_speech else self._create(kwargs))
                 if resp.stop_reason == "refusal":
                     return BrainDecision(kind="direct_reply", spoken_reply=t("Bu isteğe yanıt veremiyorum."))
                 if resp.stop_reason != "tool_use" or not self._tools_on():

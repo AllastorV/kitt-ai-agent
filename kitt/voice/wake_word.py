@@ -16,6 +16,9 @@ from kitt.voice.audio import CHUNK_FRAMES, RATE, SAMPLE_WIDTH, Downsampler, comp
 _LOG = logging.getLogger("kitt.wake")
 _WAKE_RE = re.compile(r"\b(kitt|kit|k i t t|karr)\b")
 SPEECH_RMS = 0.02
+BARGE_RMS = 0.06
+ECHO_OVERLAP = 0.6
+_STOP_RE = re.compile(r"^(dur|durdur|sus|yeter|kes|tamam yeter|stop|enough|quiet|be quiet|shut up)$")
 END_SILENCE_S = 0.6
 MAX_PHRASE_S = 2.5
 MIN_PHRASE_S = 0.25
@@ -40,6 +43,26 @@ def split_wake(text: str) -> tuple[str, str]:
 
 def contains_wake_word(text: str) -> str:
     return split_wake(text)[0]
+
+
+def _words(text: str) -> list[str]:
+    return re.sub(r"[^\w\s]", " ", fold(text)).split()
+
+
+def is_stop_command(command: str) -> bool:
+    return bool(_STOP_RE.match(" ".join(_words(command))))
+
+
+def is_echo(heard: str, spoken: str) -> bool:
+    said = set(_words(spoken))
+    if not said:
+        return False
+    words = [w for w in _words(heard) if not _WAKE_RE.fullmatch(w)]
+    if not words:
+        return any(_WAKE_RE.fullmatch(w) for w in said)
+    meaningful = [w for w in words if len(w) >= 3] or words
+    hits = sum(1 for w in meaningful if w in said)
+    return hits / len(meaningful) >= ECHO_OVERLAP
 
 
 def _mic_frames(stop: threading.Event) -> Iterator[bytes]:
@@ -113,10 +136,14 @@ class WakeWordListener:
         on_wake: Callable[[str, str], None],
         is_paused: Callable[[], bool] = lambda: False,
         frames: Callable[[threading.Event], Iterator[bytes]] = _mic_frames,
+        is_speaking: Callable[[], bool] = lambda: False,
+        echo: Callable[[], str] = lambda: "",
     ) -> None:
         self._transcribe = transcribe
         self._on_wake = on_wake
         self._is_paused = is_paused
+        self._is_speaking = is_speaking
+        self._echo = echo
         self._frames = frames
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -147,9 +174,12 @@ class WakeWordListener:
         self._worker = None
 
     def check_phrase(self, chunks: list[bytes]) -> tuple[str, str]:
+        return split_wake(self._hear(chunks))
+
+    def _hear(self, chunks: list[bytes]) -> str:
         path = _write_wav(chunks)
         try:
-            return split_wake(self._transcribe(path) or "")
+            return self._transcribe(path) or ""
         finally:
             path.unlink(missing_ok=True)
 
@@ -171,29 +201,39 @@ class WakeWordListener:
             job = self._jobs.get()
             if job is None or self._stop.is_set():
                 return
-            phrase, complete = job
+            phrase, complete, speaking = job
             if self._is_paused():
                 continue
             try:
-                persona, command = self.check_phrase(phrase)
+                heard = self._hear(phrase)
             except Exception as exc:
                 _LOG.warning("wake_transcribe_failed err=%s", exc)
                 continue
-            if persona and not self._is_paused():
-                self._on_wake(persona, command if complete else "")
+            persona, command = split_wake(heard)
+            if not persona or self._is_paused():
+                continue
+            if speaking and is_echo(heard, self._echo()):
+                _LOG.info("wake_echo_ignored")
+                continue
+            self._on_wake(persona, command if complete else "")
 
     def _loop(self) -> None:
+        speaking = False
         seg = PhraseSegmenter()
         try:
             for chunk in self._frames(self._stop):
                 if self._stop.is_set():
                     break
                 if self._is_paused():
-                    seg = PhraseSegmenter()
+                    seg = PhraseSegmenter(BARGE_RMS if speaking else SPEECH_RMS)
                     continue
+                now = bool(self._is_speaking())
+                if now != speaking:
+                    speaking = now
+                    seg = PhraseSegmenter(BARGE_RMS if speaking else SPEECH_RMS)
                 phrase = seg.feed(chunk)
                 if phrase is not None:
-                    self._offer((phrase, not seg.cut_by_length))
+                    self._offer((phrase, not seg.cut_by_length, speaking))
         except Exception as exc:
             _LOG.warning("wake_listener_failed err=%r", exc)
         finally:

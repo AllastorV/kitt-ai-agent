@@ -27,6 +27,7 @@ def persona_title(persona: str) -> str:
 class ControlOverlay(QWidget):
     _sig_state = pyqtSignal(bool, str)
     _sig_stopped = pyqtSignal()
+    _sig_step = pyqtSignal(str)
 
     def __init__(self) -> None:
         super().__init__(None)
@@ -43,19 +44,31 @@ class ControlOverlay(QWidget):
         self.persona = "kitt"
         self.stopped = False
         self.excluded = False
+        self.step = ""
         self._title_font = QFont("Segoe UI Semibold", 11)
         self._hint_font = QFont("Segoe UI", 10)
+        self._step_font = QFont("Segoe UI", 10)
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self.hide)
         self._sig_state.connect(self._apply_state)
         self._sig_stopped.connect(self._apply_stopped)
+        self._sig_step.connect(self._apply_step)
 
     def set_state(self, active: bool, persona: str) -> None:
         self._sig_state.emit(active, persona)
 
     def show_stopped(self) -> None:
         self._sig_stopped.emit()
+
+    def set_step(self, text: str) -> None:
+        self._sig_step.emit(text)
+
+    def _apply_step(self, text: str) -> None:
+        if text or not self.stopped:
+            self.step = text
+        if self.isVisible():
+            self.update()
 
     def _apply_state(self, active: bool, persona: str) -> None:
         if not active:
@@ -123,10 +136,12 @@ class ControlOverlay(QWidget):
     def _paint_label(self, painter: QPainter, screen: QRectF, color: QColor) -> None:
         title = persona_title(self.persona)
         hint = t("Durduruldu") if self.stopped else t("Durdurmak için Esc")
+        step = "" if self.stopped else self.step
         title_w = QFontMetrics(self._title_font).horizontalAdvance(title)
+        step_w = QFontMetrics(self._step_font).horizontalAdvance(step) if step else 0
         hint_w = QFontMetrics(self._hint_font).horizontalAdvance(hint)
         gap = 14
-        width = title_w + hint_w + gap + 36
+        width = title_w + hint_w + gap + 36 + (step_w + gap * 2 if step else 0)
         pill = QRectF(screen.center().x() - width / 2, screen.top() + BORDER + 6, width, 30)
         path = QPainterPath()
         path.addRoundedRect(pill, 6, 6)
@@ -137,6 +152,11 @@ class ControlOverlay(QWidget):
         painter.setPen(color)
         text_rect = pill.adjusted(18, 0, -18, 0)
         painter.drawText(text_rect, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), title)
+        if step:
+            painter.setFont(self._step_font)
+            painter.setPen(QColor(245, 246, 248))
+            step_rect = QRectF(text_rect.left() + title_w + gap * 2, text_rect.top(), step_w, text_rect.height())
+            painter.drawText(step_rect, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), step)
         painter.setFont(self._hint_font)
-        painter.setPen(QColor(220, 225, 232))
+        painter.setPen(QColor(170, 176, 186))
         painter.drawText(text_rect, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight), hint)

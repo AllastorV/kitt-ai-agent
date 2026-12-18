@@ -9,6 +9,7 @@ from typing import Callable
 from PyQt6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
+    QCursor,
     QDragEnterEvent,
     QDropEvent,
     QImage,
@@ -29,6 +30,7 @@ from kitt.config import KittConfig
 from kitt.core.events import EventBus, KittState
 from kitt.core.i18n import t
 from kitt.ui.bounce import Bouncer
+from kitt.ui.orb_motion import OrbMotion
 from kitt.ui.orb_intro import INTRO_DELAY_MS, INTRO_GLIDE_MS, intro_positions, should_glide
 
 STATE_TO_SHADER_ID: dict[KittState, int] = {
@@ -119,6 +121,7 @@ class OrbWindow(QOpenGLWidget):
         self._override_turbo: float | None = None
         self._override_flash: float | None = None
         self._bouncer = Bouncer()
+        self.motion = OrbMotion()
         self._home: QPoint | None = None
         self._intro_done = False
         self._intro_center: QPoint | None = None
@@ -274,7 +277,16 @@ class OrbWindow(QOpenGLWidget):
         ]
         spec_on = 1.0 if (time.monotonic() - self._last_bands_t) < 0.25 else 0.0
         self._spec_weight += (spec_on - self._spec_weight) * 0.12
+        self.motion.step(dt, self.target_state, self._smooth_amp, self._cursor_offset(), self.width() / 2.0)
         self.update()
+
+    def _cursor_offset(self) -> tuple[float, float] | None:
+        try:
+            pos = QCursor.pos()
+            center = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
+        except Exception:
+            return None
+        return float(pos.x() - center.x()), float(pos.y() - center.y())
 
     def initializeGL(self) -> None:
         try:
@@ -293,7 +305,7 @@ class OrbWindow(QOpenGLWidget):
             self._program = prog
             self._locs = {
                 name: prog.uniformLocation(name)
-                for name in ("u_resolution", "u_time", "u_amp", "u_state", "u_boot", "u_spec", "u_b0", "u_b1", "u_b2", "u_b3", "u_karr", "u_scan", "u_turbo", "u_tphase", "u_flash")
+                for name in ("u_resolution", "u_time", "u_amp", "u_state", "u_boot", "u_spec", "u_b0", "u_b1", "u_b2", "u_b3", "u_karr", "u_scan", "u_turbo", "u_tphase", "u_flash", "u_pulse", "u_gaze")
             }
             vao = QOpenGLVertexArrayObject(self)
             vao.create()
@@ -334,6 +346,8 @@ class OrbWindow(QOpenGLWidget):
             self._program.setUniformValue(self._locs["u_turbo"], float(self.turbo_level(now)))
             self._program.setUniformValue(self._locs["u_tphase"], float(self._turbo_phase))
             self._program.setUniformValue(self._locs["u_flash"], float(self.turbo_flash(now)))
+            self._program.setUniformValue(self._locs["u_pulse"], float(self.motion.pulse))
+            self._program.setUniformValue(self._locs["u_gaze"], QVector2D(float(self.motion.gaze[0]), float(self.motion.gaze[1])))
             b = self._smooth_bands
             for i in range(4):
                 self._program.setUniformValue(

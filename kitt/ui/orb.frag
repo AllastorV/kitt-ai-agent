@@ -15,6 +15,8 @@ uniform float u_scan;
 uniform float u_turbo;
 uniform float u_tphase;
 uniform float u_flash;
+uniform float u_pulse;
+uniform vec2 u_gaze;
 
 out vec4 fragColor;
 
@@ -103,12 +105,15 @@ float wave_height(float x, float t, float rate) {
 
 void main() {
     vec2 p = (gl_FragCoord.xy - 0.5 * u_resolution) / (0.5 * min(u_resolution.x, u_resolution.y));
+    p *= 1.0 + 0.045 * (1.0 - clamp(u_pulse, 0.0, 1.0));
     float r = length(p);
     float outer_aa = 1.0 - smoothstep(0.972, 0.994, r);
     if (outer_aa <= 0.001) {
         fragColor = vec4(0.0);
         return;
     }
+    p -= u_gaze * 0.09 * (1.0 - r);
+    r = length(p);
 
     float flow = 0.35;
     float wave_rate = 5.0;

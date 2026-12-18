@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 import wave
+from collections import deque
 from pathlib import Path
 from typing import Callable
 
@@ -20,7 +21,7 @@ from kitt.core.events import EventBus, KittState
 from kitt.voice.audio import BandNormalizer, compute_bands, compute_rms
 from kitt.core.naming import fill
 from kitt.core.i18n import language, t
-from kitt.core.waiting import pipelined
+from kitt.core.waiting import SpeechFeed, pipelined
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 FFMPEG_TIMEOUT_S = 120.0
@@ -160,6 +161,7 @@ class KittTTS:
         self._cancel_gen = 0
         self._play_lock: asyncio.Lock | None = None
         self._busy = 0
+        self._recent: deque[str] = deque(maxlen=4)
         self._ack_dir = ack_dir or (default_config_path().parent / "acks")
         self.persona = "kitt"
         self.silent = bool(getattr(cfg, "silent_mode", False))
@@ -331,6 +333,10 @@ class KittTTS:
     def is_busy(self) -> bool:
         return self._busy > 0
 
+    @property
+    def recent_speech(self) -> str:
+        return " ".join(self._recent)
+
     def stop_playback(self) -> None:
         self._cancel_gen += 1
         self._stop_play.set()
@@ -382,6 +388,7 @@ class KittTTS:
             return wf.readframes(wf.getnframes()), wf.getframerate()
 
     async def _sentence_pcm(self, sentence: str) -> tuple[bytes, int]:
+        self._recent.append(sentence)
         wav_path = await self.synthesize_wav(sentence)
         try:
             return self._read_wav(wav_path)
@@ -393,6 +400,12 @@ class KittTTS:
                     pass
 
     async def speak_desktop(self, text: str) -> None:
+        await self._speak(split_sentences(text))
+
+    async def speak_stream(self, feed: SpeechFeed) -> None:
+        await self._speak(feed)
+
+    async def _speak(self, parts: list[str] | SpeechFeed) -> None:
         if self.silent:
             if self._bus.current_state in (KittState.THINKING, KittState.SPEAKING):
                 self._bus.set_state(KittState.IDLE, "")
@@ -415,7 +428,6 @@ class KittTTS:
             )
 
         try:
-            parts = split_sentences(text)
             if not parts:
                 return
             async with self._lock_for_play():
@@ -473,6 +485,7 @@ class KittTTS:
             return
         gen = self._cancel_gen
         self._busy += 1
+        self._recent.append(phrase)
         try:
             path = self._ack_path(phrase)
             if not path.exists():

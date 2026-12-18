@@ -16,6 +16,8 @@ class ControlSession:
         self._shown = False
         self.cancelled = False
         self._listeners: list[Listener] = []
+        self._step_listeners: list[Callable[[str], None]] = []
+        self.step = ""
         self._cancel_listeners: list[Callable[[], None]] = []
 
     @property
@@ -24,6 +26,17 @@ class ControlSession:
 
     def subscribe(self, listener: Listener) -> None:
         self._listeners.append(listener)
+
+    def on_step(self, listener: Callable[[str], None]) -> None:
+        self._step_listeners.append(listener)
+
+    def set_step(self, text: str) -> None:
+        text = text or ""
+        if text == self.step:
+            return
+        self.step = text
+        for listener in self._step_listeners:
+            listener(text)
 
     def on_cancel(self, listener: Callable[[], None]) -> None:
         self._cancel_listeners.append(listener)
@@ -73,6 +86,7 @@ class ControlSession:
                 self._shown = False
         if ended:
             self._notify(False)
+            self.set_step("")
 
     def _notify(self, active: bool) -> None:
         persona = "karr" if self._persona() == "karr" else "kitt"

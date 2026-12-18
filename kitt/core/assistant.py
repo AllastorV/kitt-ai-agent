@@ -14,6 +14,7 @@ from kitt.core.pc_settings import POWER_ACTIONS, SETTINGS_ACTIONS, PcSettings
 from kitt.core.reminders import REMINDER_ACTIONS, ReminderStore, parse_reminder
 from kitt.core.routines import ROUTINE_ACTIONS, format_steps, parse_routine, routine_key
 from kitt.core.screen_control import INPUT_ACTIONS, SCREEN_ACTIONS, ScreenControl
+from kitt.core.step_labels import step_label
 from kitt.core.windows import WINDOW_ACTIONS, WindowControl
 
 _LOG = logging.getLogger("kitt.assistant")
@@ -104,6 +105,7 @@ class AssistantActions:
                 rest = list(steps[index:])
                 details.append(self.confirm.ask(summary, lambda rest=rest: self._resume(rest)))
                 return True, _join(details)
+            self.session.set_step(step_label(action, arg))
             ok, detail = await self.runner(action, arg)
             details.append(detail)
             if not ok:
@@ -126,6 +128,7 @@ class AssistantActions:
         if self.session.cancelled:
             return False, t("Durduruldu.")
         with self.session.running():
+            self.session.set_step(step_label(action, arg))
             return await self._execute(action, arg)
 
     async def _execute(self, action: str, arg: str) -> tuple[bool, str]:

@@ -89,6 +89,10 @@ class WindowControl:
             self._backend = Win32Windows()
         return self._backend
 
+    def foreground(self) -> WindowInfo | None:
+        probe = getattr(self._be(), "foreground", None)
+        return probe() if callable(probe) else None
+
     def run(self, action: str, arg: str) -> tuple[bool, str]:
         backend = self._be()
         windows = backend.list_windows()
@@ -160,6 +164,22 @@ class Win32Windows:
 
         self._user32.EnumWindows(proto(_cb), 0)
         return found
+
+    def foreground(self) -> WindowInfo | None:
+        hwnd = self._user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        pid = self._wt.DWORD()
+        self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return None
+        length = self._user32.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(length + 1)
+        self._user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value.strip()
+        if not title or title == "Program Manager":
+            return None
+        return WindowInfo(int(hwnd), title, self._process_name(hwnd))
 
     def focus(self, handle: int) -> None:
         if self._user32.IsIconic(handle):

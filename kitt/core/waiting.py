@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Awaitable, Callable
+from typing import AsyncIterable, Awaitable, Callable, Iterable
 
 _LOG = logging.getLogger("kitt.waiting")
 
@@ -39,8 +39,58 @@ async def waiting_cues(
 _END = object()
 
 
+class SpeechFeed:
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue = asyncio.Queue()
+        self._parts: list[str] = []
+        self._closed = False
+
+    @property
+    def started(self) -> bool:
+        return bool(self._parts)
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
+    def text(self) -> str:
+        return " ".join(self._parts)
+
+    def push(self, text: str) -> bool:
+        cleaned = " ".join(text.split())
+        if self._closed or not cleaned:
+            return False
+        self._parts.append(cleaned)
+        self._queue.put_nowait(cleaned)
+        return True
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._queue.put_nowait(_END)
+
+    def __aiter__(self) -> "SpeechFeed":
+        return self
+
+    async def __anext__(self) -> str:
+        got = await self._queue.get()
+        if got is _END:
+            self._queue.put_nowait(_END)
+            raise StopAsyncIteration
+        return got
+
+
+def unspoken(final: str, spoken: str) -> str | None:
+    said = spoken.split()
+    words = final.split()
+    if words[: len(said)] != said:
+        return None
+    return " ".join(words[len(said) :])
+
+
 async def pipelined(
-    items: list,
+    items: Iterable | AsyncIterable,
     make: Callable[[object], Awaitable[object]],
     play: Callable[[object], Awaitable[None]],
     stopped: Callable[[], bool] = lambda: False,
@@ -49,10 +99,16 @@ async def pipelined(
 
     async def producer() -> None:
         try:
-            for item in items:
-                if stopped():
-                    break
-                await queue.put(await make(item))
+            if hasattr(items, "__aiter__"):
+                async for item in items:
+                    if stopped():
+                        break
+                    await queue.put(await make(item))
+            else:
+                for item in items:
+                    if stopped():
+                        break
+                    await queue.put(await make(item))
         finally:
             queue.put_nowait(_END)
 
@@ -61,10 +117,8 @@ async def pipelined(
     try:
         while True:
             got = await queue.get()
-            if got is _END:
+            if got is _END or stopped():
                 break
-            if stopped():
-                continue
             await play(got)
             played += 1
     finally:
@@ -74,5 +128,6 @@ async def pipelined(
                 await task
             except asyncio.CancelledError:
                 pass
-    await task
+    if not task.cancelled():
+        await task
     return played

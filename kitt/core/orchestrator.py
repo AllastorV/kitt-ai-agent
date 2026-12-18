@@ -5,6 +5,7 @@ import logging
 import re
 import uuid
 from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -13,6 +14,7 @@ from kitt.agents.manager import AgentManager
 from kitt.brain.obsidian import ObsidianContextReader
 from kitt.brain.providers import BrainProvider
 from kitt.config import KittConfig
+from kitt.core.active_window import ActiveWindow, deictic_steps
 from kitt.core.events import EventBus, KittState
 from kitt.core.memory import ConversationLog
 from kitt.core.safety import ApprovalGate, SafetyAction, classify_action, quarantine_name
@@ -24,6 +26,7 @@ _LOG = logging.getLogger("kitt.orchestrator")
 DATA_ACTIONS = frozenset({"weather_show", "panel_show"})
 CONTEXT_TIMEOUT_S = 2.0
 PANEL_WAIT_S = 2.5
+_TURN_FACTS: ContextVar[list[str] | None] = ContextVar("kitt_turn_facts", default=None)
 SystemActionFn = Callable[[str, str], Awaitable[tuple[bool, str]]]
 _KARR_RE = re.compile(r"\bkarr")
 _KITT_RE = re.compile(r"\bkitt")
@@ -62,6 +65,7 @@ class KittOrchestrator:
         panel_hints: Callable[[str], list[tuple[str, str]]] | None = None,
         on_steps: Callable[[list[tuple[str, str]]], Awaitable[tuple[bool, str]]] | None = None,
         search_provider: Callable[[str], str] | None = None,
+        active_window: ActiveWindow | None = None,
     ) -> None:
         self._cfg = cfg
         self._bus = bus
@@ -75,13 +79,13 @@ class KittOrchestrator:
         self._context_files: list[str] = []
         self._memory = memory
         self._on_system_action = on_system_action
-        self._facts: list[str] = []
         self._late_panels: set[asyncio.Future] = set()
         self._context_provider = context_provider
         self._confirm_handler = confirm_handler
         self._panel_hints = panel_hints
         self._on_steps = on_steps
         self._search_provider = search_provider
+        self._active = active_window
         self._persona = "kitt"
         if memory is not None:
             try:
@@ -96,6 +100,10 @@ class KittOrchestrator:
         turns = max(1, int(getattr(cfg, "brain_history_turns", self._history.maxlen or 8)))
         if turns != self._history.maxlen:
             self._history = deque(self._history, maxlen=turns)
+
+    @property
+    def _facts(self) -> list[str]:
+        return _TURN_FACTS.get() or []
 
     @property
     def persona(self) -> str:
@@ -140,7 +148,8 @@ class KittOrchestrator:
         return detail if ok and detail and action in DATA_ACTIONS else ""
 
     async def _open_panels(self, panels: list[tuple[str, str]]) -> None:
-        self._facts = []
+        facts: list[str] = []
+        _TURN_FACTS.set(facts)
         if self._on_system_action is None or not panels:
             return
         tasks = [asyncio.ensure_future(self._open_panel(action, arg)) for action, arg in panels]
@@ -148,7 +157,7 @@ class KittOrchestrator:
         for task in pending:
             self._late_panels.add(task)
             task.add_done_callback(self._late_panels.discard)
-        self._facts.extend(task.result() for task in tasks if task in done and task.result())
+        facts.extend(task.result() for task in tasks if task in done and task.result())
 
     def _active_summary(self) -> str:
         tasks = self._agents.list_tasks()
@@ -192,7 +201,11 @@ class KittOrchestrator:
         self._bus.wake(detail)
 
     async def handle_input(
-        self, text: str, origin: str = "telegram", attachments: list[str] | None = None
+        self,
+        text: str,
+        origin: str = "telegram",
+        attachments: list[str] | None = None,
+        on_speech: Callable[[str], None] | None = None,
     ) -> OrchestratorResponse:
         cleaned = text.strip()
         if not cleaned:
@@ -208,8 +221,8 @@ class KittOrchestrator:
             resp = OrchestratorResponse(spoken_text=handled, origin=origin)
         else:
             self._switch_persona_for(cleaned)
-            self._facts = []
-            resp = await self._handle_turn(cleaned, origin, attachments or [])
+            _TURN_FACTS.set([])
+            resp = await self._handle_turn(cleaned, origin, attachments or [], on_speech)
             facts = [f for f in self._facts if f not in resp.spoken_text]
             if facts:
                 resp = replace(resp, spoken_text=" ".join([resp.spoken_text, *facts]).strip())
@@ -253,7 +266,46 @@ class KittOrchestrator:
             _LOG.warning("context_provider_failed err=%s", exc)
             return ""
 
-    async def _handle_turn(self, cleaned: str, origin: str, attachments: list[str]) -> OrchestratorResponse:
+    async def _window_context(self, cleaned: str) -> tuple[list[tuple[str, str]] | None, str]:
+        if self._active is None:
+            return None, ""
+        try:
+            win = await asyncio.wait_for(asyncio.to_thread(self._active.refresh), CONTEXT_TIMEOUT_S)
+        except Exception as exc:
+            _LOG.warning("active_window_failed err=%s", exc)
+            win = self._active.current()
+        steps = deictic_steps(cleaned, win) if self._on_system_action is not None else None
+        return steps, self._active.context_line()
+
+    def _speech_kwargs(self, on_speech: Callable[[str], None] | None) -> dict[str, object]:
+        if on_speech is None or not getattr(self._brain, "streams_speech", False):
+            return {}
+
+        def emit(sentence: str) -> None:
+            try:
+                on_speech(redact(sentence))
+            except Exception as exc:
+                _LOG.warning("speech_sink_failed err=%s", exc)
+
+        return {"on_speech": emit}
+
+    async def _handle_turn(
+        self,
+        cleaned: str,
+        origin: str,
+        attachments: list[str],
+        on_speech: Callable[[str], None] | None = None,
+    ) -> OrchestratorResponse:
+        steps, window_line = await self._window_context(cleaned)
+        if steps:
+            ok, detail = await self._run_steps(steps)
+            if not any(r.status == "running" for r in self._agents.list_tasks()):
+                self._bus.set_state(KittState.IDLE, "")
+            return OrchestratorResponse(
+                spoken_text=(detail or t("Tamam.")) if ok else detail,
+                code_or_log="" if ok else " ".join(f"{a} {b}" for a, b in steps),
+                origin=origin,
+            )
         try:
             self._bus.set_state(KittState.SEARCHING, "obsidian")
             vault_ctx, extra, found = await asyncio.gather(
@@ -266,7 +318,9 @@ class KittOrchestrator:
             if self._cfg.app_shortcuts:
                 vault_ctx = vault_ctx + "\n\n" + t("Uygulama kısayolları: {names}", names=", ".join(sorted(self._cfg.app_shortcuts))).strip()
             if extra:
-                    vault_ctx = (vault_ctx + "\n\n" + extra).strip()
+                vault_ctx = (vault_ctx + "\n\n" + extra).strip()
+            if window_line:
+                vault_ctx = (vault_ctx + "\n\n" + window_line).strip()
             merged_attachments = list(dict.fromkeys([*self._context_files, *attachments]))
             self._bus.set_state(KittState.THINKING, self._cfg.manager_brain)
             decision = await self._brain.decide(
@@ -276,6 +330,7 @@ class KittOrchestrator:
                 self._agents.enabled_agent_names(),
                 history=self.history_block(),
                 attachments=merged_attachments,
+                **self._speech_kwargs(on_speech),
             )
         except Exception as exc:
             self._bus.set_state(KittState.ERROR, str(exc))
