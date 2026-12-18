@@ -77,6 +77,9 @@ def _setup_logging() -> None:
                 pass
 
 
+APP_ICON = Path(__file__).resolve().parent.parent / "assets" / "kitt.ico"
+
+
 def _build_tray_icon() -> QIcon:
     pix = QPixmap(64, 64)
     pix.fill(QColor(0, 0, 0, 0))
@@ -789,8 +792,14 @@ class KittApplication:
             self._orb.show()
 
     def run(self) -> int:
+        if sys.platform == "win32":
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AllastorV.KITT.AIAgent")
         qt_app = QApplication.instance() or QApplication(sys.argv)
         qt_app.setQuitOnLastWindowClosed(False)
+        if APP_ICON.is_file():
+            qt_app.setWindowIcon(QIcon(str(APP_ICON)))
         self._orb = OrbWindow(
             self.cfg,
             self.bus,
@@ -815,7 +824,7 @@ class KittApplication:
         self.bus.set_state(KittState.BOOT, "startup")
         QTimer.singleShot(1800, lambda: self.bus.set_state(KittState.IDLE, ""))
 
-        tray = QSystemTrayIcon(_build_tray_icon(), qt_app)
+        tray = QSystemTrayIcon(QIcon(str(APP_ICON)) if APP_ICON.is_file() else _build_tray_icon(), qt_app)
         tray.setToolTip("K.I.T.T.")
         menu = QMenu()
         act_orb = QAction(t("Orb Göster / Gizle"), menu)

@@ -125,10 +125,11 @@ class OrbWindow(QOpenGLWidget):
         self._intro_corner: QPoint | None = None
         self._intro_anim: QPropertyAnimation | None = None
 
-        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
+        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window
         if cfg.orb_always_on_top:
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
+        self.setWindowTitle("K.I.T.T.")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysStackOnTop, cfg.orb_always_on_top)
         self.setFixedSize(size_px, size_px)
