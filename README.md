@@ -114,7 +114,7 @@ The manager brain answers with a small JSON decision: reply directly, dispatch t
 ### While it thinks
 
 - The orb and the light turn blue as soon as you let go of the mic key, before speech-to-text.
-- A short line like "Bakıyorum" plays right away. If the brain is still busy after 6, 15 and 30 seconds, K.I.T.T. says a short waiting line and shows it in the caption.
+- A short line like "I'm looking" plays right away. If the brain is still busy after 6, 15 and 30 seconds, K.I.T.T. says a short waiting line and shows it in the caption.
 - Replies are spoken sentence by sentence: the first sentence plays while the next one is synthesized.
 - Pressing the mic key wakes the voice models, so the reply does not wait for a cold load.
 - Vault notes and calendar context are gathered at the same time.
