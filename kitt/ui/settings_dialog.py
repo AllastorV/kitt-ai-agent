@@ -160,8 +160,20 @@ class SettingsDialog(QDialog):
         self._chk_cap.setChecked(cfg.captions_enabled)
         f_basic.addRow(t("Dil / Language:"), self._cmb_lang)
         f_basic.addRow(t("Hitap Adı:"), self._txt_user)
+        self._txt_brief_time = QLineEdit(cfg.morning_brief_time)
+        self._txt_brief_time.setPlaceholderText(t("SS:DD, boşsa günün ilk açılışında"))
+        self._spn_meeting = QSpinBox()
+        self._spn_meeting.setRange(0, 60)
+        self._spn_meeting.setSuffix(t(" dk"))
+        self._spn_meeting.setSpecialValueText(t("Kapalı"))
+        self._spn_meeting.setValue(int(cfg.meeting_reminder_minutes))
+        self._chk_wake = QCheckBox(t("\"KITT\" deyince dinlemeye başla (yerel, sürekli mikrofon)"))
+        self._chk_wake.setChecked(cfg.wake_word_enabled)
         f_basic.addRow("", self._chk_brief)
+        f_basic.addRow(t("Sabah Özeti Saati:"), self._txt_brief_time)
+        f_basic.addRow(t("Toplantı Uyarısı:"), self._spn_meeting)
         f_basic.addRow("", self._chk_cap)
+        f_basic.addRow("", self._chk_wake)
 
         f_voice = self._group(v_general, t("Ses"))
         ref_row = QHBoxLayout()
@@ -257,9 +269,12 @@ class SettingsDialog(QDialog):
             self._row(f_speed, "", self._chk_persist),
             self._row(f_speed, t("Claude Modeli:"), self._cmb_claude_model),
         ]
+        self._chk_tools = QCheckBox(t("Araç kullanan beyin: komutları kendisi çalıştırıp sonucu görür"))
+        self._chk_tools.setChecked(cfg.api_tools)
         api_rows = [
             self._row(f_speed, t("API Modeli:"), self._cmb_api_model),
             self._row(f_speed, t("Düşünme Derinliği:"), self._cmb_effort),
+            self._row(f_speed, "", self._chk_tools),
         ]
         ollama_rows = [self._row(f_speed, t("Ollama Bellekte Tutma:"), self._txt_ollama_keep)]
         f_speed.addRow(t("Hatırlanan Tur:"), self._spn_hist)
@@ -306,6 +321,14 @@ class SettingsDialog(QDialog):
         f_cal.addRow(t("İstemci Dosyası:"), cal_row)
         f_cal.addRow(t("Takvim Kimliği:"), self._txt_gcal_id)
         f_cal.addRow(t("Durum:"), conn_row)
+        f_ha = self._group(v_links, "Home Assistant")
+        self._txt_ha_url = QLineEdit(cfg.ha_url)
+        self._txt_ha_url.setPlaceholderText("http://homeassistant.local:8123")
+        self._txt_ha_token = QLineEdit(cfg.ha_token)
+        self._txt_ha_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self._txt_ha_token.setPlaceholderText(t("Uzun ömürlü erişim token'ı"))
+        f_ha.addRow(t("Adres:"), self._txt_ha_url)
+        f_ha.addRow("Token:", self._txt_ha_token)
         v_links.addStretch(1)
         tabs.addTab(tab_links, t("Bağlantılar"))
         self._sig_calendar.connect(self._on_calendar_result)
@@ -565,6 +588,12 @@ class SettingsDialog(QDialog):
             voice_fx_enabled=self._chk_fx.isChecked(),
             screen_hotkey=self._txt_screen_hotkey.text().strip() or "ctrl+alt+s",
             morning_brief_enabled=self._chk_brief.isChecked(),
+            morning_brief_time=self._txt_brief_time.text().strip(),
+            meeting_reminder_minutes=int(self._spn_meeting.value()),
+            wake_word_enabled=self._chk_wake.isChecked(),
+            api_tools=self._chk_tools.isChecked(),
+            ha_url=self._txt_ha_url.text().strip(),
+            ha_token=self._txt_ha_token.text().strip(),
             orb_visible=self._chk_orb_vis.isChecked(),
             orb_always_on_top=self._chk_orb_top.isChecked(),
             captions_enabled=self._chk_cap.isChecked(),

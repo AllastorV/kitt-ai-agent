@@ -6,7 +6,7 @@ import re
 import subprocess
 import urllib.request
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -35,8 +35,10 @@ class BrainDecision:
     system_action: str = ""
     system_arg: str = ""
     panels: list[tuple[str, str]] = field(default_factory=list)
+    steps: list[tuple[str, str]] = field(default_factory=list)
 
 
+MAX_STEPS = 6
 PANEL_ACTIONS = frozenset({
     "panel_show", "panel_note", "panel_layout", "map_show", "diff_show", "weather_show", "file_search",
     "note_show", "timer_start", "image_open", "calendar_show",
@@ -83,6 +85,23 @@ _SHARED_RULES = (
     "(arg: \"<id> | yeni başlangıç | yeni süre | yeni başlık | yeni yer\", değişmeyen alan boş kalır), calendar_delete "
     "(arg: <id>; silme paneldeki SİL düğmesiyle ya da kullanıcının evet yazmasıyla onaylanır), calendar_connect (Google Takvim bağlantısını tarayıcıda "
     "başlatır). "
+    "PENCERE VE SİSTEM: window_focus, window_min, window_max, window_close (arg: uygulama ya da pencere adı), window_snap "
+    "(arg: \"<uygulama> <sol|sag|ust|alt|tam|sol_ust|sag_ust|sol_alt|sag_alt>\"), window_list, volume_set (arg: yüzde), "
+    "audio_output (arg: ses cihazı adı, örnek kulaklık), brightness_set (arg: yüzde), wifi_status, wifi_on (arg: ağ adı), "
+    "wifi_off, sleep, shutdown, restart, power_cancel. sleep, shutdown ve restart kullanıcı evet deyince çalışır. open_app "
+    "kısayolda yoksa kurulu uygulamalar Başlat menüsünden aranır; arg olarak uygulamanın adını verirsin. "
+    "RUTİN: routine_save (arg: \"ad: komut arg ; komut arg\"), routine_run (arg: ad), routine_delete (arg: ad), routine_list. "
+    "Kullanıcı 'çalışma modunu kaydet' gibi bir dizi isterse routine_save ile kaydedersin. "
+    "HATIRLATMA: reminder_add (arg: \"YYYY-MM-DD HH:MM | metin\" ya da \"30 dk | metin\"), reminder_list, reminder_delete "
+    "(arg: id ya da metinden bir kelime). Saatli hatırlatma isteğinde timer_start değil reminder_add kullanırsın. "
+    "EV: ha_on, ha_off, ha_toggle, ha_state, ha_scene (arg: Home Assistant cihaz ya da sahne adı); kilit, kapı, garaj ve "
+    "alarm kullanıcı evet deyince değişir. "
+    "EKRAN: screen_look (arg: ekranla ilgili soru; kullanıcı izin verirse ekran görüntüsü alınır, okunur ve silinir), "
+    "screenshot_save ('ss al', 'ekran görüntüsü al' isteği; dosyayı Resimler klasörüne kaydeder), mouse_click (arg: \"x y\", "
+    "son screen_look görüntüsündeki piksel), type_text (arg: yazılacak metin), key_combo (arg: örnek ctrl+s). Tıklama, "
+    "yazma ve tuş komutları her seferinde kullanıcının evet demesini bekler. "
+    "ÇOK ADIM: birden fazla sistem işi istenirse kind=system verir, steps listesine sırayla en çok 6 komut yazarsın "
+    "(örnek: Spotify'ı aç, Chrome'u sağa yasla, sesi yüzde 30 yap). Bir adım başarısız olursa kalanlar çalışmaz. "
     "Panel adları: tasks, system, result, map, image, diff, terminal (çalışan ajanın canlı çıktısı), media (çalan "
     "şarkı ya da video), network (indirme/yükleme hızı ve aktif indirmeler), timer, weather, files, note, calendar. "
     "Kullanıcı durumu, çalışan işleri, yapılanları, sistem yükünü ya da bir sonucu görmek isterse ya da "
@@ -142,7 +161,7 @@ _SYSTEM_PROMPT = (
     '{"kind":"direct_reply|dispatch|status|cancel|system","spoken_reply":"kısa Türkçe sesli yanıt",'
     '"text_appendix":"opsiyonel kod/yol/log","cancel_target":"opsiyonel task_id",'
     '"system":{"action":"opsiyonel sistem komutu","arg":"opsiyonel"},"turbo":false,'
-    '"panels":[{"action":"opsiyonel panel komutu","arg":"opsiyonel"}],'
+    '"panels":[{"action":"opsiyonel panel komutu","arg":"opsiyonel"}],"steps":[{"action":"opsiyonel sistem komutu","arg":"opsiyonel"}],'
     '"tasks":[{"agent":"antigravity|claude|codex|null","project_path":"tam yol","prompt":"görev"}]}.'
 )
 
@@ -185,7 +204,26 @@ _SHARED_RULES_EN = (
     "that range), calendar_add (arg: \"YYYY-MM-DD HH:MM | duration in minutes or all_day | title | optional location\"), "
     "calendar_update (arg: \"<id> | new start | new duration | new title | new location\", unchanged fields stay empty), "
     "calendar_delete (arg: <id>; the delete is confirmed with the DELETE button on the panel or when the user writes yes), calendar_connect (starts "
-    "the Google Calendar sign-in in the browser). Panel names: tasks, system, result, map, image, diff, terminal (live output of the running "
+    "the Google Calendar sign-in in the browser). "
+    "WINDOWS AND SYSTEM: window_focus, window_min, window_max, window_close (arg: app or window name), window_snap "
+    "(arg: \"<app> <left|right|top|bottom|full|top_left|top_right|bottom_left|bottom_right>\"), window_list, volume_set "
+    "(arg: percent), audio_output (arg: sound device name, e.g. headphones), brightness_set (arg: percent), wifi_status, "
+    "wifi_on (arg: network name), wifi_off, sleep, shutdown, restart, power_cancel. sleep, shutdown and restart run only "
+    "after the user says yes. If open_app is not a shortcut, installed apps are searched in the Start menu; give the app "
+    "name as arg. "
+    "ROUTINES: routine_save (arg: \"name: command arg ; command arg\"), routine_run (arg: name), routine_delete (arg: "
+    "name), routine_list. When the user wants to save a sequence such as a work mode, use routine_save. "
+    "REMINDERS: reminder_add (arg: \"YYYY-MM-DD HH:MM | text\" or \"30 min | text\"), reminder_list, reminder_delete (arg: "
+    "id or a word from the text). For a timed reminder use reminder_add, not timer_start. "
+    "HOME: ha_on, ha_off, ha_toggle, ha_state, ha_scene (arg: Home Assistant device or scene name); locks, doors, garage "
+    "and alarms change only after the user says yes. "
+    "SCREEN: screen_look (arg: question about the screen; with the user's permission a screenshot is taken, read and "
+    "deleted), screenshot_save (when asked to take a screenshot; saves it to the Pictures folder), mouse_click (arg: "
+    "\"x y\", a pixel in the last screen_look image), type_text (arg: text to type), key_combo (arg: e.g. ctrl+s). Click, "
+    "type and key commands wait for the user to say yes every time. "
+    "MULTI-STEP: when several system jobs are asked, set kind=system and list up to 6 commands in order in steps "
+    "(e.g. open Spotify, snap Chrome right, set volume to 30 percent). If a step fails the rest do not run. "
+    "Panel names: tasks, system, result, map, image, diff, terminal (live output of the running "
     "agent), media (what is playing), network (download/upload speed and active downloads), timer, weather, files, "
     "note, calendar. "
     "When the user wants to see status, running work, what was done, system load or a result, or when showing is "
@@ -243,7 +281,7 @@ _ROLE_BOUNDARY_EN = (
     '{"kind":"direct_reply|dispatch|status|cancel|system","spoken_reply":"short spoken English reply",'
     '"text_appendix":"optional code/path/log","cancel_target":"optional task_id",'
     '"system":{"action":"optional system command","arg":"optional"},"turbo":false,'
-    '"panels":[{"action":"optional panel command","arg":"optional"}],'
+    '"panels":[{"action":"optional panel command","arg":"optional"}],"steps":[{"action":"optional system command","arg":"optional"}],'
     '"tasks":[{"agent":"antigravity|claude|codex|null","project_path":"full path","prompt":"task"}]}.'
 )
 
@@ -312,6 +350,19 @@ def parse_brain_decision(raw: str) -> BrainDecision:
             action = str(item.get("action") or "").strip().lower()
             if action in PANEL_ACTIONS:
                 panels.append((action, str(item.get("arg") or "").strip()))
+    steps = []
+    for item in data.get("steps") or [] if isinstance(data.get("steps"), list) else []:
+        if isinstance(item, dict):
+            action = str(item.get("action") or "").strip().lower()
+            if action:
+                steps.append((action, str(item.get("arg") or "").strip()))
+    system_action = str(system.get("action") or "").strip().lower()
+    system_arg = str(system.get("arg") or "").strip()
+    if kind == "system" and not system_action and steps:
+        system_action, system_arg = steps[0]
+        steps = steps[1:]
+    if kind == "system" and system_action and steps:
+        steps = [(system_action, system_arg), *steps]
     return BrainDecision(
         kind=kind,
         spoken_reply=spoken,
@@ -319,9 +370,10 @@ def parse_brain_decision(raw: str) -> BrainDecision:
         tasks=tasks,
         cancel_target=cancel_target,
         turbo=bool(data.get("turbo") is True),
-        system_action=str(system.get("action") or "").strip().lower(),
-        system_arg=str(system.get("arg") or "").strip(),
+        system_action=system_action,
+        system_arg=system_arg,
         panels=panels[:3],
+        steps=steps[:MAX_STEPS] if len(steps) > 1 else [],
     )
 
 
@@ -783,12 +835,48 @@ def read_ollama_stream(lines) -> str:
 FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1")
 API_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 API_EFFORTS = ("low", "medium", "high")
+MAX_TOOL_ROUNDS = 8
+BRAIN_TOOLS = [
+    {
+        "name": "run_action",
+        "description": "Run one K.I.T.T. system command now and get its result text. Use the command names from the system rules.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"action": {"type": "string"}, "arg": {"type": "string"}},
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "list_windows",
+        "description": "List the titles of the open windows on the user's computer.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "look_screen",
+        "description": "Take a screenshot after the user allows it and return the image. Coordinates for mouse_click are pixels in this image.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+]
+_TOOL_RULE = (
+    "ARAÇLAR: run_action, list_windows ve look_screen araçların var. Sistem işlerini run_action ile hemen yaparsın, "
+    "sonucu görüp gerekirse sıradaki adımı seçersin. İş bitince yalnız JSON yanıt verirsin; araçla yaptığın komutu "
+    "system ya da steps içinde tekrar vermezsin. Onay bekleyen bir komutun sonucu soru metniyse onu kullanıcıya iletirsin."
+)
+_TOOL_RULE_EN = (
+    "TOOLS: you have run_action, list_windows and look_screen. Do system jobs at once with run_action, check the result "
+    "and pick the next step if needed. When done, answer only with JSON; never repeat a command you ran with a tool in "
+    "system or steps. If a command's result is a confirmation question, pass it to the user."
+)
 
 
 class AnthropicBrain(BrainProvider):
     def __init__(self, cfg: KittConfig) -> None:
         super().__init__(cfg)
         self._client = None
+        self.tool_runner = None
+
+    def _tools_on(self) -> bool:
+        return bool(getattr(self._cfg, "api_tools", False)) and self.tool_runner is not None
 
     def _get_client(self):
         if self._client is None:
@@ -813,15 +901,27 @@ class AnthropicBrain(BrainProvider):
 
     def request(self, turn: str) -> dict[str, object]:
         effort = self._cfg.api_effort if self._cfg.api_effort in API_EFFORTS else "low"
-        return {
+        system = brain_system_prompt(self.persona)
+        if self._tools_on():
+            system += "\n\n" + (_TOOL_RULE_EN if language() == "en" else _TOOL_RULE)
+        kwargs = {
             "model": self._cfg.api_model.strip() or API_MODELS[0],
             "max_tokens": 16000,
-            "system": [
-                {"type": "text", "text": brain_system_prompt(self.persona), "cache_control": {"type": "ephemeral"}}
-            ],
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             "messages": [{"role": "user", "content": turn}],
             "output_config": {"effort": effort},
         }
+        if self._tools_on():
+            kwargs["tools"] = BRAIN_TOOLS
+        return kwargs
+
+    async def _create(self, kwargs: dict[str, object]):
+        client = self._get_client()
+        if kwargs["model"] in FALLBACK_MODELS:
+            return await client.beta.messages.create(
+                **kwargs, betas=["server-side-fallback-2026-07-01"], fallbacks="default"
+            )
+        return await client.messages.create(**kwargs)
 
     async def decide(
         self,
@@ -834,17 +934,35 @@ class AnthropicBrain(BrainProvider):
     ) -> BrainDecision:
         turn = brain_turn_prompt(user_text, vault_context, active_tasks_summary, enabled_agents, history, attachments)
         kwargs = self.request(turn)
-        client = self._get_client()
-        if kwargs["model"] in FALLBACK_MODELS:
-            resp = await client.beta.messages.create(
-                **kwargs, betas=["server-side-fallback-2026-07-01"], fallbacks="default"
-            )
+        acted = False
+        for _ in range(MAX_TOOL_ROUNDS + 1):
+            resp = await self._create(kwargs)
+            if resp.stop_reason == "refusal":
+                return BrainDecision(kind="direct_reply", spoken_reply=t("Bu isteğe yanıt veremiyorum."))
+            if resp.stop_reason != "tool_use" or not self._tools_on():
+                break
+            results = []
+            for block in resp.content:
+                if block.type != "tool_use":
+                    continue
+                acted = acted or block.name == "run_action"
+                try:
+                    content = await self.tool_runner(block.name, dict(block.input or {}))
+                except Exception as exc:
+                    content = f"error: {exc}"
+                results.append({"type": "tool_result", "tool_use_id": block.id, "content": content})
+            kwargs["messages"] = [
+                *kwargs["messages"],
+                {"role": "assistant", "content": resp.content},
+                {"role": "user", "content": results},
+            ]
         else:
-            resp = await client.messages.create(**kwargs)
-        if resp.stop_reason == "refusal":
-            return BrainDecision(kind="direct_reply", spoken_reply=t("Bu isteğe yanıt veremiyorum."))
+            return BrainDecision(kind="direct_reply", spoken_reply=t("İş çok adım sürdü, burada durdum."))
         text = "".join(getattr(block, "text", "") for block in resp.content if block.type == "text")
-        return parse_brain_decision(text)
+        decision = parse_brain_decision(text)
+        if acted and decision.kind == "system":
+            decision = replace(decision, kind="direct_reply", system_action="", system_arg="", steps=[])
+        return decision
 
 
 def create_brain(cfg: KittConfig) -> BrainProvider:

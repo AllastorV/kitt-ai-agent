@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import re
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Awaitable, Callable
+
+from kitt.core.i18n import t
+
+SCREEN_ACTIONS = frozenset({"screen_look", "screenshot_save", "mouse_click", "type_text", "key_combo"})
+INPUT_ACTIONS = frozenset({"mouse_click", "type_text", "key_combo"})
+ALLOW_WINDOW_S = 300.0
+
+_VK = {
+    "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B,
+    "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "backspace": 0x08,
+    "delete": 0x2E, "del": 0x2E, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    **{f"f{i}": 0x6F + i for i in range(1, 13)},
+}
+
+
+@dataclass(frozen=True)
+class ScreenMap:
+    scale: float
+    left: int
+    top: int
+
+    def to_screen(self, x: float, y: float) -> tuple[int, int]:
+        return round(x * self.scale) + self.left, round(y * self.scale) + self.top
+
+
+class ScreenConsent:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._until = 0.0
+
+    def allowed(self) -> bool:
+        return self._clock() < self._until
+
+    def grant(self, answer: str) -> bool:
+        if answer == "five":
+            self._until = self._clock() + ALLOW_WINDOW_S
+            return True
+        return answer == "once"
+
+    def revoke(self) -> None:
+        self._until = 0.0
+
+
+def virtual_origin() -> tuple[int, int]:
+    try:
+        user32 = ctypes.windll.user32
+        return user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+    except Exception:
+        return 0, 0
+
+
+def grab(out: Path, max_width: int = 1920) -> ScreenMap:
+    from PIL import ImageGrab
+
+    image = ImageGrab.grab(all_screens=True)
+    scale = 1.0
+    if image.width > max_width:
+        scale = image.width / max_width
+        image = image.resize((max_width, round(image.height / scale)))
+    image.save(out, "PNG")
+    left, top = virtual_origin()
+    return ScreenMap(scale, left, top)
+
+
+def temp_shot_path() -> Path:
+    return Path(tempfile.gettempdir()) / f"kitt_look_{datetime.now():%Y%m%d_%H%M%S_%f}.png"
+
+
+def screenshots_dir() -> Path:
+    base = Path.home() / "Pictures" / "Screenshots" / "KITT"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def parse_point(arg: str) -> tuple[float, float]:
+    nums = re.findall(r"-?\d+(?:\.\d+)?", arg or "")
+    if len(nums) != 2:
+        raise ValueError(arg)
+    return float(nums[0]), float(nums[1])
+
+
+def parse_combo(arg: str) -> list[int]:
+    keys = [k.strip().lower() for k in re.split(r"[+\s]+", arg or "") if k.strip()]
+    codes = []
+    for key in keys:
+        if key in _VK:
+            codes.append(_VK[key])
+        elif len(key) == 1 and key.isalnum():
+            codes.append(ord(key.upper()))
+        else:
+            raise ValueError(key)
+    if not codes or len(codes) > 4:
+        raise ValueError(arg)
+    return codes
+
+
+class Win32Input:
+    def click(self, x: int, y: int) -> None:
+        user32 = ctypes.windll.user32
+        user32.SetProcessDPIAware()
+        user32.SetCursorPos(x, y)
+        user32.mouse_event(0x0002, 0, 0, 0, 0)
+        user32.mouse_event(0x0004, 0, 0, 0, 0)
+
+    def keys(self, codes: list[int]) -> None:
+        user32 = ctypes.windll.user32
+        for code in codes:
+            user32.keybd_event(code, 0, 0, 0)
+        for code in reversed(codes):
+            user32.keybd_event(code, 0, 2, 0)
+
+    def type_text(self, text: str) -> None:
+        for ch in text:
+            self._send_unicode(ord(ch))
+
+    def _send_unicode(self, code: int) -> None:
+        from ctypes import wintypes
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class INPUT(ctypes.Structure):
+            class _U(ctypes.Union):
+                _fields_ = [("ki", KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+            _anonymous_ = ("u",)
+            _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+        units = [code] if code <= 0xFFFF else [0xD800 + ((code - 0x10000) >> 10), 0xDC00 + ((code - 0x10000) & 0x3FF)]
+        for unit in units:
+            for flags in (0x0004, 0x0004 | 0x0002):
+                event = INPUT(type=1)
+                event.ki = KEYBDINPUT(0, unit, flags, 0, 0)
+                ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(INPUT))
+
+
+class ScreenControl:
+    def __init__(
+        self,
+        ask_consent: Callable[[], Awaitable[str]],
+        on_look: Callable[[Path, str], Awaitable[str]],
+        grab_fn: Callable[[Path], ScreenMap] = grab,
+        save_dir: Callable[[], Path] = screenshots_dir,
+        input_backend: Win32Input | None = None,
+    ) -> None:
+        self.consent = ScreenConsent()
+        self._ask = ask_consent
+        self._on_look = on_look
+        self._grab = grab_fn
+        self._save_dir = save_dir
+        self._input = input_backend
+        self._map: ScreenMap | None = None
+
+    async def consented(self) -> bool:
+        if self.consent.allowed():
+            return True
+        try:
+            answer = await self._ask()
+        except Exception:
+            answer = "no"
+        return self.consent.grant(answer)
+
+    async def look(self, question: str) -> tuple[bool, str]:
+        if not await self.consented():
+            return False, t("Ekrana bakma izni verilmedi.")
+        path = temp_shot_path()
+        try:
+            self._map = self._grab(path)
+            answer = await self._on_look(path, question or t("Ekrana bak; ne gördüğünü ve dikkat etmem gereken bir şey varsa kısaca söyle."))
+        finally:
+            path.unlink(missing_ok=True)
+        return True, answer
+
+    async def snapshot(self) -> bytes | None:
+        if not await self.consented():
+            return None
+        path = temp_shot_path()
+        try:
+            self._map = await asyncio.to_thread(self._grab, path)
+            return path.read_bytes()
+        finally:
+            path.unlink(missing_ok=True)
+
+    def save(self) -> tuple[bool, str]:
+        target = self._save_dir() / f"ekran_{datetime.now():%Y%m%d_%H%M%S}.png"
+        self._grab(target)
+        return True, t("Ekran görüntüsü kaydedildi: {name}", name=target.name)
+
+    def describe_input(self, action: str, arg: str) -> str:
+        if action == "mouse_click":
+            return t("ekranda {point} noktasına tıklamak", point=arg.strip())
+        if action == "type_text":
+            return t("şu metni yazmak: {text}", text=arg[:80])
+        return t("{keys} tuşlarına basmak", keys=arg.strip())
+
+    def validate_input(self, action: str, arg: str) -> str:
+        try:
+            if action == "mouse_click":
+                if self._map is None:
+                    return t("Tıklamadan önce ekrana bakmam gerekiyor.")
+                parse_point(arg)
+            elif action == "key_combo":
+                parse_combo(arg)
+            elif not arg:
+                return t("Yazılacak metin boş.")
+        except ValueError:
+            return t("Bu girdiyi anlayamadım.")
+        return ""
+
+    def run_input(self, action: str, arg: str) -> tuple[bool, str]:
+        backend = self._input or Win32Input()
+        if action == "mouse_click":
+            x, y = parse_point(arg)
+            backend.click(*self._map.to_screen(x, y))
+        elif action == "key_combo":
+            backend.keys(parse_combo(arg))
+        else:
+            backend.type_text(arg)
+        return True, ""

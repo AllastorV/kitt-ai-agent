@@ -41,6 +41,13 @@ class KittConfig:
     hotkey: str = "ctrl+alt+k"
     screen_hotkey: str = "ctrl+alt+s"
     morning_brief_enabled: bool = True
+    morning_brief_time: str = "08:30"
+    meeting_reminder_minutes: int = 10
+    wake_word_enabled: bool = False
+    api_tools: bool = False
+    ha_url: str = ""
+    ha_token: str = ""
+    routines: dict[str, list[list[str]]] = field(default_factory=dict)
     scanner_idle_minutes: float = 10.0
     quips_enabled: bool = True
     captions_enabled: bool = True
@@ -105,6 +112,7 @@ def save_config(cfg: KittConfig, path: Path | None = None) -> None:
 
 def redact_config(cfg: KittConfig) -> dict[str, object]:
     data = asdict(cfg)
-    if data.get("telegram_token"):
-        data["telegram_token"] = "***"
+    for key in ("telegram_token", "ha_token"):
+        if data.get(key):
+            data[key] = "***"
     return data

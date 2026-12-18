@@ -58,6 +58,8 @@ class KittOrchestrator:
         context_provider: Callable[[], Awaitable[str]] | None = None,
         confirm_handler: Callable[[str], Awaitable[str | None]] | None = None,
         panel_hints: Callable[[str], list[tuple[str, str]]] | None = None,
+        on_steps: Callable[[list[tuple[str, str]]], Awaitable[tuple[bool, str]]] | None = None,
+        search_provider: Callable[[str], str] | None = None,
     ) -> None:
         self._cfg = cfg
         self._bus = bus
@@ -75,6 +77,8 @@ class KittOrchestrator:
         self._context_provider = context_provider
         self._confirm_handler = confirm_handler
         self._panel_hints = panel_hints
+        self._on_steps = on_steps
+        self._search_provider = search_provider
         self._persona = "kitt"
         if memory is not None:
             try:
@@ -211,6 +215,26 @@ class KittOrchestrator:
                     _LOG.warning("memory_write_failed err=%s", exc)
         return resp
 
+    async def _run_steps(self, steps: list[tuple[str, str]]) -> tuple[bool, str]:
+        if self._on_steps is not None:
+            return await self._on_steps(steps)
+        details: list[str] = []
+        for action, arg in steps:
+            ok, detail = await self._on_system_action(action, arg)
+            details.append(detail)
+            if not ok:
+                return False, " ".join(d for d in details if d)
+        return True, " ".join(d for d in details if d)
+
+    async def _search_notes(self, text: str) -> str:
+        if self._search_provider is None:
+            return ""
+        try:
+            return await asyncio.to_thread(self._search_provider, text)
+        except Exception as exc:
+            _LOG.warning("vault_search_failed err=%s", exc)
+            return ""
+
     async def _extra_context(self) -> str:
         if self._context_provider is None:
             return ""
@@ -223,10 +247,13 @@ class KittOrchestrator:
     async def _handle_turn(self, cleaned: str, origin: str, attachments: list[str]) -> OrchestratorResponse:
         try:
             self._bus.set_state(KittState.SEARCHING, "obsidian")
-            vault_ctx, extra = await asyncio.gather(
+            vault_ctx, extra, found = await asyncio.gather(
                 asyncio.to_thread(self._obsidian.build_context_block, cleaned),
                 self._extra_context(),
+                self._search_notes(cleaned),
             )
+            if found:
+                vault_ctx = (vault_ctx + "\n\n" + found).strip()
             if self._cfg.app_shortcuts:
                 vault_ctx = vault_ctx + "\n\n" + t("Uygulama kısayolları: {names}", names=", ".join(sorted(self._cfg.app_shortcuts))).strip()
             if extra:
@@ -258,6 +285,8 @@ class KittOrchestrator:
         if decision.kind == "system":
             if self._on_system_action is None:
                 ok, detail = False, t("Sistem komutları bu kanalda bağlı değil.")
+            elif decision.steps:
+                ok, detail = await self._run_steps(decision.steps)
             else:
                 ok, detail = await self._on_system_action(decision.system_action, decision.system_arg)
             if not any(r.status == "running" for r in self._agents.list_tasks()):

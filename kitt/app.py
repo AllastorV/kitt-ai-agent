@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import sys
 import threading
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
@@ -14,11 +16,20 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from kitt.agents.manager import AgentManager
 from kitt.brain.obsidian import ObsidianContextReader
-from kitt.brain.providers import create_brain
+from kitt.brain.providers import AnthropicBrain, create_brain
+from kitt.brain.vault_search import VaultSearch
 from kitt.channels.telegram_bot import TelegramChannel
 from kitt.config import KittConfig, default_config_path, load_config, save_config
 from kitt.core.events import EventBus, KittState
+from kitt.core.apps import AppIndex
+from kitt.core.assistant import AssistantActions
 from kitt.core.calendar_actions import CALENDAR_ACTIONS, CalendarActions
+from kitt.core.home_assistant import HomeAssistant
+from kitt.core.pc_settings import PcSettings
+from kitt.core.proactive import BriefClock, MeetingWatch, parse_hhmm
+from kitt.core.reminders import ReminderStore
+from kitt.core.screen_control import ScreenControl
+from kitt.core.windows import WindowControl
 from kitt.core.focus import FocusMode
 from kitt.core.gcal import GoogleCalendar
 from kitt.core.memory import ConversationLog
@@ -37,12 +48,14 @@ from kitt.ui.hud_tools import CROPS, IMAGE_OPS
 from kitt.ui.orb_window import OrbWindow
 from kitt.ui.caption import CaptionBar
 from kitt.ui.pet import PET_MODES, SPRITES_PATH, PetWindow, load_sprites
+from kitt.ui.consent_dialog import ask_screen_consent
 from kitt.ui.settings_dialog import SettingsDialog
 from kitt.voice.audio import MicRecorder
 from kitt.voice.hotkey import HotkeyListener
 from kitt.voice.stt import LocalWhisperSTT
 from kitt.voice.party import PartyAnalyzer
 from kitt.voice.tts import KittTTS
+from kitt.voice.wake_word import WakeWordListener
 from kitt.core.i18n import set_language, t
 
 _LOG = logging.getLogger("kitt.app")
@@ -130,6 +143,28 @@ class KittApplication:
         self._idle_task: asyncio.Task[None] | None = None
         self.calendar = GoogleCalendar(self.cfg.google_client_path, self.cfg.google_calendar_id)
         self.calendar_actions = CalendarActions(self.calendar, self._show_calendar)
+        self.vault_search = VaultSearch(self.cfg.obsidian_vault_path)
+        self.home = HomeAssistant(self.cfg.ha_url, self.cfg.ha_token)
+        self.screen_control = ScreenControl(self._ask_screen_consent, self._look_at)
+        self.assistant = AssistantActions(
+            windows=WindowControl(),
+            settings=PcSettings(),
+            apps=AppIndex(),
+            reminders=ReminderStore((self._config_path or default_config_path()).parent / "reminders.json"),
+            home=self.home,
+            screen=self.screen_control,
+            routines=self.cfg.routines,
+            save_routines=self._save_routines,
+            open_target=self._open_target,
+        )
+        self.assistant.runner = self._run_system_action
+        self.meetings = MeetingWatch(int(self.cfg.meeting_reminder_minutes))
+        self.brief_clock = BriefClock(self.cfg.morning_brief_time, self._claim_brief_today)
+        self._proactive_task: asyncio.Task[None] | None = None
+        self._wake: WakeWordListener | None = None
+        self._act_wake = None
+        self._consent_box = None
+        self._attach_brain_tools(self.brain)
         self.orchestrator = KittOrchestrator(
             cfg=self.cfg,
             bus=self.bus,
@@ -142,9 +177,11 @@ class KittApplication:
             memory=self.memory,
             on_system_action=self._run_system_action,
             context_provider=self.calendar_actions.context_block,
-            confirm_handler=self.calendar_actions.resolve_confirmation,
+            search_provider=self.vault_search.context_block,
+            confirm_handler=self._resolve_confirmation,
             panel_hints=self.calendar_actions.panel_hints,
             history_turns=self.cfg.brain_history_turns,
+            on_steps=self.assistant.run_sequence,
         )
         self.telegram = TelegramChannel(
             cfg=self.cfg,
@@ -180,6 +217,120 @@ class KittApplication:
         else:
             coro.close()
 
+    def _open_target(self, target: str) -> None:
+        import os
+
+        os.startfile(target)
+
+    def _save_routines(self, routines: dict[str, list[list[str]]]) -> None:
+        self.cfg.routines = routines
+        save_config(self.cfg, self._config_path)
+
+    async def _resolve_confirmation(self, text: str) -> str | None:
+        handled = await self.calendar_actions.resolve_confirmation(text)
+        if handled:
+            return handled
+        return await self.assistant.confirm.resolve(text)
+
+    def _attach_brain_tools(self, brain) -> None:
+        if isinstance(brain, AnthropicBrain):
+            brain.tool_runner = self._brain_tool
+
+    async def _brain_tool(self, name: str, data: dict) -> object:
+        if name == "run_action":
+            ok, detail = await self._run_system_action(str(data.get("action", "")).strip().lower(), str(data.get("arg", "")))
+            return ("ok: " if ok else "failed: ") + (detail or "-")
+        if name == "list_windows":
+            return (await self.assistant.execute("window_list", ""))[1]
+        if name == "look_screen":
+            raw = await self.screen_control.snapshot()
+            if raw is None:
+                return "denied: the user did not allow a screenshot"
+            data64 = base64.b64encode(raw).decode("ascii")
+            return [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data64}}]
+        return f"unknown tool {name}"
+
+    async def _ask_screen_consent(self) -> str:
+        if self._gui is None:
+            return "no"
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[str] = loop.create_future()
+
+        def answer(value: str) -> None:
+            loop.call_soon_threadsafe(lambda: future.done() or future.set_result(value))
+
+        def show() -> None:
+            self._consent_box = ask_screen_consent(answer)
+
+        self._gui.call.emit(show)
+        try:
+            return await asyncio.wait_for(future, timeout=35.0)
+        except asyncio.TimeoutError:
+            return "no"
+
+    async def _look_at(self, path: Path, question: str) -> str:
+        decision = await self.brain.decide(question, "", "", [], attachments=[str(path)])
+        return decision.spoken_reply
+
+    async def _proactive_loop(self) -> None:
+        while True:
+            try:
+                await self._proactive_tick(datetime.now().astimezone())
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                _LOG.warning("proactive_tick_failed err=%s", exc)
+            await asyncio.sleep(20.0)
+
+    async def _proactive_tick(self, now: datetime) -> None:
+        lines = [t("Hatırlatma: {text}", text=text) for text in self.assistant.due_reminders()]
+        if self.calendar.connected and self.meetings.lead > 0:
+            events = await asyncio.to_thread(self.calendar.list_events, now, now + timedelta(minutes=self.meetings.lead + 1), 10)
+            lines += self.meetings.due(events, now)
+        for line in lines:
+            await self._notify(line)
+        if self.cfg.morning_brief_enabled and parse_hhmm(self.cfg.morning_brief_time) and self.brief_clock.due(now):
+            asyncio.create_task(self._morning_brief())
+
+    async def _notify(self, text: str) -> None:
+        if self.focus.active:
+            self.focus.hold(text)
+            return
+        self._caption_reply(text)
+        if self._tray is not None and self._gui is not None:
+            self._gui.call.emit(lambda: self._tray.showMessage("K.I.T.T.", text))
+        await self.telegram.send_proactive(text, voice=False)
+        if not self._recording:
+            await self.tts.speak_desktop(text)
+
+    def _sync_wake(self, cfg: KittConfig) -> None:
+        if cfg.wake_word_enabled and self._wake is None:
+            self._wake = WakeWordListener(
+                transcribe=lambda p: self.stt.transcribe_file(p),
+                on_wake=self._on_wake_word,
+                is_paused=lambda: self._recording or self.tts.is_busy,
+            )
+            self._wake.start()
+        elif not cfg.wake_word_enabled and self._wake is not None:
+            self._wake.stop()
+            self._wake = None
+        if self._act_wake is not None and self._gui is not None:
+            on = cfg.wake_word_enabled
+            self._gui.call.emit(lambda: self._act_wake.setChecked(on))
+
+    def _on_wake_word(self, persona: str) -> None:
+        _LOG.info("wake_word persona=%s", persona)
+        with self._rec_lock:
+            if self._recording:
+                return
+            self._pending_attachments = []
+            self._start_recording()
+
+    def _toggle_wake(self, on: bool) -> None:
+        self.cfg.wake_word_enabled = bool(on)
+        save_config(self.cfg, self._config_path)
+        self._sync_wake(self.cfg)
+
     def _on_agent_notify(self, message: str, origin: str) -> None:
         tg_active = origin == "telegram" and self.telegram.is_session_active(600.0)
         if self.focus.active:
@@ -212,6 +363,14 @@ class KittApplication:
             self._hud.show("result", msg)
 
     async def _run_system_action(self, action: str, arg: str) -> tuple[bool, str]:
+        if self.assistant.handles(action):
+            return await self.assistant.run(action, arg)
+        if action == "open_app":
+            ok, detail = await asyncio.to_thread(self.system.run, action, arg)
+            if ok:
+                return ok, detail
+            found, more = await self.assistant.open_app(arg)
+            return (True, "") if found else (False, more)
         if action in CALENDAR_ACTIONS:
             if self._hud is not None and action != "calendar_connect":
                 self._hud.show("calendar", "")
@@ -569,8 +728,9 @@ class KittApplication:
             self._vram_task = asyncio.create_task(self._vram_janitor())
             self._idle_task = asyncio.create_task(self._idle_watch())
             asyncio.create_task(self.brain.warm_up())
-            if self.cfg.morning_brief_enabled and self._claim_brief_today():
+            if self.cfg.morning_brief_enabled and not parse_hhmm(self.cfg.morning_brief_time) and self._claim_brief_today():
                 asyncio.create_task(self._morning_brief())
+            self._proactive_task = asyncio.create_task(self._proactive_loop())
 
         loop.run_until_complete(_boot())
         self._bg_ready.set()
@@ -589,6 +749,8 @@ class KittApplication:
                 self._vram_task.cancel()
             if self._idle_task is not None:
                 self._idle_task.cancel()
+            if self._proactive_task is not None:
+                self._proactive_task.cancel()
             self.party.stop()
             try:
                 loop.run_until_complete(self.telegram.stop())
@@ -627,14 +789,21 @@ class KittApplication:
 
     def _on_settings_saved(self, updated: KittConfig) -> None:
         prev = self.cfg
+        updated = replace(updated, routines=dict(self.assistant.routines))
         self.cfg = updated
         set_language(updated.language)
         set_user_name(updated.user_name)
         save_config(updated, self._config_path)
         self._schedule(self.brain.close())
         self.brain = create_brain(updated)
+        self._attach_brain_tools(self.brain)
         self.stt.set_engine(updated.stt_engine)
         self.obsidian.update_vault(updated.obsidian_vault_path)
+        self.vault_search.update_vault(updated.obsidian_vault_path)
+        self.home.update(updated.ha_url, updated.ha_token)
+        self.meetings.lead = int(updated.meeting_reminder_minutes)
+        self.brief_clock.at = updated.morning_brief_time
+        self._sync_wake(updated)
         self.memory.update_vault(updated.obsidian_vault_path)
         self.system.update_shortcuts(updated.app_shortcuts)
         self.agents.update_config(updated)
@@ -837,6 +1006,11 @@ class KittApplication:
         act_silent.setChecked(self.cfg.silent_mode)
         act_silent.triggered.connect(self.set_silent)
         self._act_silent = act_silent
+        act_wake = QAction(t("Uyandırma Kelimesi (KITT)"), menu)
+        act_wake.setCheckable(True)
+        act_wake.setChecked(self.cfg.wake_word_enabled)
+        act_wake.triggered.connect(self._toggle_wake)
+        self._act_wake = act_wake
         act_set = QAction(t("Ayarlar"), menu)
         act_quit = QAction(t("Çıkış"), menu)
         act_orb.triggered.connect(self._toggle_orb)
@@ -846,6 +1020,7 @@ class KittApplication:
         menu.addAction(act_pet)
         menu.addAction(act_cap)
         menu.addAction(act_silent)
+        menu.addAction(act_wake)
         menu.addAction(act_set)
         menu.addSeparator()
         menu.addAction(act_quit)
@@ -854,6 +1029,7 @@ class KittApplication:
         self._tray = tray
 
         self.start_background()
+        self._sync_wake(self.cfg)
         try:
             return int(qt_app.exec())
         finally:
@@ -870,6 +1046,9 @@ class KittApplication:
         if self._screen_hotkey is not None:
             self._screen_hotkey.stop()
             self._screen_hotkey = None
+        if self._wake is not None:
+            self._wake.stop()
+            self._wake = None
         if self._loop is not None and self._loop.is_running():
             self._loop.call_soon_threadsafe(self._loop.stop)
         if self._bg_thread is not None and self._bg_thread.is_alive():
