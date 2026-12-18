@@ -16,6 +16,10 @@ _WITH_NAME = {
     "routine_run": "{name} rutini çalışıyor…",
     "ha_on": "{name} açılıyor…",
     "ha_off": "{name} kapatılıyor…",
+    "ui_click": "Basılıyor: {name}…",
+    "badge_click": "{name} numaraya tıklanıyor…",
+    "wait_for": "{name} bekleniyor…",
+    "expect": "{name} kontrol ediliyor…",
 }
 _PLAIN = {
     "window_list": "Pencereler listeleniyor…",
@@ -27,6 +31,10 @@ _PLAIN = {
     "wifi_on": "Wi-Fi açılıyor…",
     "wifi_off": "Wi-Fi kapatılıyor…",
     "audio_output": "Ses çıkışı değiştiriliyor…",
+    "scroll": "Kaydırılıyor…",
+    "badges_show": "Numaralar gösteriliyor…",
+    "badges_hide": "Numaralar gizleniyor…",
+    "wait": "Bekleniyor…",
 }
 
 

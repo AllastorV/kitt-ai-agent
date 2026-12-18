@@ -12,15 +12,18 @@ from typing import Awaitable, Callable
 
 from kitt.core.i18n import t
 
-SCREEN_ACTIONS = frozenset({"screen_look", "screenshot_save", "mouse_click", "type_text", "key_combo"})
-INPUT_ACTIONS = frozenset({"mouse_click", "type_text", "key_combo"})
+SCREEN_ACTIONS = frozenset({"screen_look", "screenshot_save", "mouse_click", "type_text", "key_combo", "scroll"})
+INPUT_ACTIONS = frozenset({"mouse_click", "type_text", "key_combo", "scroll"})
+SCROLL_DIRECTIONS = ("up", "down", "left", "right")
+WHEEL_STEP = 120
+WHEEL_NOTCHES = 3
 ALLOW_WINDOW_S = 300.0
 
 _VK = {
     "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B,
     "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "backspace": 0x08,
     "delete": 0x2E, "del": 0x2E, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
-    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "plus": 0xBB, "minus": 0xBD,
     **{f"f{i}": 0x6F + i for i in range(1, 13)},
 }
 
@@ -126,9 +129,39 @@ class Win32Input:
     def click(self, x: int, y: int) -> None:
         user32 = ctypes.windll.user32
         user32.SetProcessDPIAware()
+        back = self._cursor()
         user32.SetCursorPos(x, y)
         user32.mouse_event(0x0002, 0, 0, 0, 0)
         user32.mouse_event(0x0004, 0, 0, 0, 0)
+        if back is not None:
+            user32.SetCursorPos(*back)
+
+    def scroll(self, direction: str) -> None:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.SetProcessDPIAware()
+        back = self._cursor()
+        rect = wintypes.RECT()
+        hwnd = user32.GetForegroundWindow()
+        if hwnd and user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            user32.SetCursorPos((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+        amount = WHEEL_STEP * WHEEL_NOTCHES
+        if direction in ("left", "right"):
+            user32.mouse_event(0x1000, 0, 0, amount if direction == "right" else -amount, 0)
+        else:
+            user32.mouse_event(0x0800, 0, 0, amount if direction == "up" else -amount, 0)
+        if back is not None:
+            user32.SetCursorPos(*back)
+
+    @staticmethod
+    def _cursor() -> tuple[int, int] | None:
+        from ctypes import wintypes
+
+        point = wintypes.POINT()
+        if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+            return point.x, point.y
+        return None
 
     def keys(self, codes: list[int]) -> None:
         user32 = ctypes.windll.user32
@@ -173,6 +206,8 @@ class ScreenControl:
         save_dir: Callable[[], Path] = screenshots_dir,
         input_backend: Win32Input | None = None,
         capture_guard: Callable[[bool], None] = lambda hidden: None,
+        on_point: Callable[[int, int], None] = lambda x, y: None,
+        point_delay: float = 0.0,
     ) -> None:
         self.consent = ScreenConsent()
         self._ask = ask_consent
@@ -182,6 +217,8 @@ class ScreenControl:
         self._input = input_backend
         self._guard = capture_guard
         self._map: ScreenMap | None = None
+        self._on_point = on_point
+        self._point_delay = point_delay
 
     async def consented(self) -> bool:
         if self.consent.allowed():
@@ -230,6 +267,8 @@ class ScreenControl:
             return t("ekranda {point} noktasına tıklamak", point=arg.strip())
         if action == "type_text":
             return t("şu metni yazmak: {text}", text=arg[:80])
+        if action == "scroll":
+            return t("ekranı kaydırmak")
         return t("{keys} tuşlarına basmak", keys=arg.strip())
 
     def validate_input(self, action: str, arg: str) -> str:
@@ -240,17 +279,39 @@ class ScreenControl:
                 parse_point(arg)
             elif action == "key_combo":
                 parse_combo(arg)
+            elif action == "scroll":
+                if (arg or "down").strip().lower() not in SCROLL_DIRECTIONS:
+                    return t("Bu girdiyi anlayamadım.")
             elif not arg:
                 return t("Yazılacak metin boş.")
         except ValueError:
             return t("Bu girdiyi anlayamadım.")
         return ""
 
+    def point_of(self, arg: str) -> tuple[int, int] | None:
+        if self._map is None:
+            return None
+        try:
+            return self._map.to_screen(*parse_point(arg))
+        except ValueError:
+            return None
+
+    def click_at(self, x: int, y: int) -> None:
+        backend = self._input or Win32Input()
+        try:
+            self._on_point(x, y)
+        except Exception:
+            pass
+        if self._point_delay:
+            time.sleep(self._point_delay)
+        backend.click(x, y)
+
     def run_input(self, action: str, arg: str) -> tuple[bool, str]:
         backend = self._input or Win32Input()
         if action == "mouse_click":
-            x, y = parse_point(arg)
-            backend.click(*self._map.to_screen(x, y))
+            self.click_at(*self._map.to_screen(*parse_point(arg)))
+        elif action == "scroll":
+            backend.scroll((arg or "down").strip().lower())
         elif action == "key_combo":
             backend.keys(parse_combo(arg))
         else:

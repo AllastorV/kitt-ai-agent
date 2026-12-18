@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
 import uuid
@@ -23,6 +24,15 @@ from kitt.core.rules import redact
 from kitt.core.i18n import t
 
 _LOG = logging.getLogger("kitt.orchestrator")
+
+
+def _takes(fn: Callable[..., object] | None, name: str) -> bool:
+    if fn is None:
+        return False
+    try:
+        return name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
 DATA_ACTIONS = frozenset({"weather_show", "panel_show"})
 CONTEXT_TIMEOUT_S = 2.0
 PANEL_WAIT_S = 2.5
@@ -66,6 +76,7 @@ class KittOrchestrator:
         on_steps: Callable[[list[tuple[str, str]]], Awaitable[tuple[bool, str]]] | None = None,
         search_provider: Callable[[str], str] | None = None,
         active_window: ActiveWindow | None = None,
+        quick_handler: Callable[[str], Awaitable[tuple[bool, str] | None]] | None = None,
     ) -> None:
         self._cfg = cfg
         self._bus = bus
@@ -82,6 +93,8 @@ class KittOrchestrator:
         self._late_panels: set[asyncio.Future] = set()
         self._context_provider = context_provider
         self._confirm_handler = confirm_handler
+        self._confirm_spoken = _takes(confirm_handler, "spoken")
+        self._quick_handler = quick_handler
         self._panel_hints = panel_hints
         self._on_steps = on_steps
         self._search_provider = search_provider
@@ -206,7 +219,10 @@ class KittOrchestrator:
         origin: str = "telegram",
         attachments: list[str] | None = None,
         on_speech: Callable[[str], None] | None = None,
+        spoken: bool | None = None,
     ) -> OrchestratorResponse:
+        if spoken is None:
+            spoken = origin == "desktop"
         cleaned = text.strip()
         if not cleaned:
             return OrchestratorResponse(spoken_text="", origin=origin)
@@ -214,7 +230,10 @@ class KittOrchestrator:
         handled = None
         if self._confirm_handler is not None:
             try:
-                handled = await self._confirm_handler(cleaned)
+                if self._confirm_spoken:
+                    handled = await self._confirm_handler(cleaned, spoken=spoken)
+                else:
+                    handled = await self._confirm_handler(cleaned)
             except Exception as exc:
                 _LOG.warning("confirm_handler_failed err=%s", exc)
         if handled:
@@ -296,6 +315,17 @@ class KittOrchestrator:
         attachments: list[str],
         on_speech: Callable[[str], None] | None = None,
     ) -> OrchestratorResponse:
+        if self._quick_handler is not None and not attachments:
+            try:
+                quick = await self._quick_handler(cleaned)
+            except Exception as exc:
+                _LOG.warning("quick_handler_failed err=%s", exc)
+                quick = None
+            if quick is not None:
+                ok, detail = quick
+                if not any(r.status == "running" for r in self._agents.list_tasks()):
+                    self._bus.set_state(KittState.IDLE, "")
+                return OrchestratorResponse(spoken_text=(detail or t("Tamam.")) if ok else detail, origin=origin)
         steps, window_line = await self._window_context(cleaned)
         if steps:
             ok, detail = await self._run_steps(steps)

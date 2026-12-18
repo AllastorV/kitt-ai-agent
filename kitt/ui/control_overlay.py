@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import time
 
-from PyQt6.QtCore import QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QWidget
 
 from kitt.core.i18n import t
 from kitt.ui.caption import KARR_ACCENT, KITT_ACCENT
+from kitt.ui.overlay_math import GLIDE_MS, POINTER_HOLD_MS, badge_box, glide, native_to_logical, rect_to_logical
 
 WDA_EXCLUDEFROMCAPTURE = 0x11
 BORDER = 4
@@ -28,6 +30,8 @@ class ControlOverlay(QWidget):
     _sig_state = pyqtSignal(bool, str)
     _sig_stopped = pyqtSignal()
     _sig_step = pyqtSignal(str)
+    _sig_marks = pyqtSignal(list)
+    _sig_point = pyqtSignal(int, int)
 
     def __init__(self) -> None:
         super().__init__(None)
@@ -45,6 +49,19 @@ class ControlOverlay(QWidget):
         self.stopped = False
         self.excluded = False
         self.step = ""
+        self.framed = False
+        self.marks: list[tuple[int, tuple[float, float, float, float]]] = []
+        self.pointer: tuple[float, float] | None = None
+        self._glide_from: tuple[float, float] | None = None
+        self._glide_to: tuple[float, float] | None = None
+        self._glide_start = 0.0
+        self._badge_font = QFont("Segoe UI Semibold", 9)
+        self._glide_timer = QTimer(self)
+        self._glide_timer.setInterval(16)
+        self._glide_timer.timeout.connect(self._glide_tick)
+        self._pointer_timer = QTimer(self)
+        self._pointer_timer.setSingleShot(True)
+        self._pointer_timer.timeout.connect(self._drop_pointer)
         self._title_font = QFont("Segoe UI Semibold", 11)
         self._hint_font = QFont("Segoe UI", 10)
         self._step_font = QFont("Segoe UI", 10)
@@ -54,6 +71,8 @@ class ControlOverlay(QWidget):
         self._sig_state.connect(self._apply_state)
         self._sig_stopped.connect(self._apply_stopped)
         self._sig_step.connect(self._apply_step)
+        self._sig_marks.connect(self._apply_marks)
+        self._sig_point.connect(self._apply_point)
 
     def set_state(self, active: bool, persona: str) -> None:
         self._sig_state.emit(active, persona)
@@ -64,6 +83,69 @@ class ControlOverlay(QWidget):
     def set_step(self, text: str) -> None:
         self._sig_step.emit(text)
 
+    def set_marks(self, marks: list) -> None:
+        self._sig_marks.emit(list(marks))
+
+    def point_to(self, x: int, y: int) -> None:
+        self._sig_point.emit(int(x), int(y))
+
+    def _screens(self) -> list[tuple[float, float, float, float, float]]:
+        return [
+            (s.geometry().left(), s.geometry().top(), s.geometry().width(), s.geometry().height(), s.devicePixelRatio())
+            for s in QGuiApplication.screens()
+        ]
+
+    def _local(self, x: float, y: float) -> QPointF:
+        origin = self.geometry().topLeft()
+        return QPointF(x - origin.x(), y - origin.y())
+
+    def _apply_marks(self, marks: list) -> None:
+        screens = self._screens()
+        self.marks = [(n, rect_to_logical(rect, screens)) for n, rect in marks]
+        if self.marks:
+            self._reveal()
+        else:
+            self._maybe_hide()
+        self.update()
+
+    def _apply_point(self, x: int, y: int) -> None:
+        target = native_to_logical(x, y, self._screens())
+        self._glide_from = self.pointer or target
+        self._glide_to = target
+        self._glide_start = time.monotonic()
+        self.pointer = self._glide_from
+        self._reveal()
+        self._pointer_timer.stop()
+        self._glide_timer.start()
+
+    def _glide_tick(self) -> None:
+        if self._glide_from is None or self._glide_to is None:
+            self._glide_timer.stop()
+            return
+        progress = (time.monotonic() - self._glide_start) * 1000 / GLIDE_MS
+        self.pointer = glide(self._glide_from, self._glide_to, progress)
+        if progress >= 1:
+            self._glide_timer.stop()
+            self._pointer_timer.start(POINTER_HOLD_MS)
+        self.update()
+
+    def _drop_pointer(self) -> None:
+        self.pointer = None
+        self._glide_from = self._glide_to = None
+        self._maybe_hide()
+        self.update()
+
+    def _reveal(self) -> None:
+        self._hide_timer.stop()
+        if not self.isVisible():
+            self._cover_screens()
+            self.show()
+            self._exclude_from_capture()
+
+    def _maybe_hide(self) -> None:
+        if not self.framed and not self.marks and self.pointer is None:
+            self._hide_timer.start(LINGER_MS)
+
     def _apply_step(self, text: str) -> None:
         if text or not self.stopped:
             self.step = text
@@ -72,12 +154,15 @@ class ControlOverlay(QWidget):
 
     def _apply_state(self, active: bool, persona: str) -> None:
         if not active:
+            self.framed = False
             if not self.stopped:
-                self._hide_timer.start(LINGER_MS)
+                self._maybe_hide()
+            self.update()
             return
         self._hide_timer.stop()
         self.persona = persona
         self.stopped = False
+        self.framed = True
         self._cover_screens()
         self.show()
         self.raise_()
@@ -93,6 +178,7 @@ class ControlOverlay(QWidget):
 
     def hideEvent(self, event) -> None:
         self.stopped = False
+        self.framed = False
         super().hideEvent(event)
 
     def _cover_screens(self) -> None:
@@ -114,13 +200,50 @@ class ControlOverlay(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         color = persona_color(self.persona)
         origin = self.geometry().topLeft()
-        for screen in QGuiApplication.screens():
-            rect = screen.geometry().translated(-origin)
-            self._paint_frame(painter, QRectF(rect), color)
-        primary = QGuiApplication.primaryScreen()
-        if primary is not None:
-            self._paint_label(painter, QRectF(primary.geometry().translated(-origin)), color)
+        if self.framed or self.stopped:
+            for screen in QGuiApplication.screens():
+                rect = screen.geometry().translated(-origin)
+                self._paint_frame(painter, QRectF(rect), color)
+            primary = QGuiApplication.primaryScreen()
+            if primary is not None:
+                self._paint_label(painter, QRectF(primary.geometry().translated(-origin)), color)
+        self._paint_marks(painter, color)
+        self._paint_pointer(painter, color)
         painter.end()
+
+    def _paint_marks(self, painter: QPainter, color: QColor) -> None:
+        if not self.marks:
+            return
+        painter.setFont(self._badge_font)
+        for number, rect in self.marks:
+            top_left = self._local(rect[0], rect[1])
+            bottom_right = self._local(rect[2], rect[3])
+            outline = QColor(color)
+            outline.setAlpha(150)
+            painter.setPen(QPen(outline, 1.2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(top_left, bottom_right))
+            left, top, size, _ = badge_box((top_left.x(), top_left.y(), bottom_right.x(), bottom_right.y()))
+            label = str(number)
+            width = max(size, QFontMetrics(self._badge_font).horizontalAdvance(label) + 10)
+            box = QRectF(left, top, width, size)
+            path = QPainterPath()
+            path.addRoundedRect(box, 5, 5)
+            painter.fillPath(path, color)
+            painter.setPen(QColor(10, 11, 14))
+            painter.drawText(box, int(Qt.AlignmentFlag.AlignCenter), label)
+
+    def _paint_pointer(self, painter: QPainter, color: QColor) -> None:
+        if self.pointer is None:
+            return
+        center = self._local(*self.pointer)
+        halo = QColor(color)
+        halo.setAlpha(60)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(center, 16, 16)
+        painter.setBrush(color)
+        painter.drawEllipse(center, 6, 6)
 
     def _paint_frame(self, painter: QPainter, rect: QRectF, color: QColor) -> None:
         for width, alpha in ((14, 26), (9, 48), (BORDER, 230)):

@@ -1,0 +1,289 @@
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import os
+import queue
+import re
+import threading
+from concurrent.futures import Future
+from dataclasses import dataclass, field
+from typing import Any, Callable, Protocol
+
+from kitt.core.windows import fold
+
+MAX_CONTROLS = 400
+CALL_TIMEOUT_S = 2.0
+_ROLE_NAMES = {
+    50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit", 50005: "link", 50007: "listitem",
+    50011: "menuitem", 50013: "radio", 50019: "tab", 50024: "treeitem", 50031: "splitbutton",
+}
+_SUFFIX_WORDS = (
+    "butonuna", "butonu", "butona", "buton", "dugmesine", "dugmesi", "dugmeye", "dugme", "sekmesine", "sekmesi",
+    "sekmeye", "linkine", "linki", "baglantisina", "baglantisi", "simgesine", "simgesi", "menusune", "menusu",
+    "kutusuna", "kutusu", "ogesine", "ogesi", "button", "tab", "link", "icon", "menu", "item", "checkbox", "box",
+)
+_CASE_TAILS = ("ya", "ye", "na", "ne", "a", "e", "yi", "yu", "i", "u")
+
+
+@dataclass(frozen=True)
+class Control:
+    name: str
+    role: str
+    rect: tuple[int, int, int, int]
+    invokable: bool = False
+    ref: Any = field(default=None, compare=False, repr=False)
+
+    @property
+    def center(self) -> tuple[int, int]:
+        left, top, right, bottom = self.rect
+        return (left + right) // 2, (top + bottom) // 2
+
+
+class UiTree(Protocol):
+    def controls(self) -> list[Control]: ...
+    def invoke(self, control: Control) -> bool: ...
+    def name_at(self, x: int, y: int) -> str: ...
+    def window(self) -> int: ...
+
+
+def norm_name(text: str) -> str:
+    cleaned = re.sub(r"[^\w\s]", " ", fold(text or "").replace("'", " ").replace("’", " "))
+    return " ".join(cleaned.replace("_", " ").split())
+
+
+def target_words(phrase: str) -> str:
+    words = norm_name(phrase).split()
+    while words and words[0] in ("the", "o", "su", "bu"):
+        words = words[1:]
+    while len(words) > 1 and words[-1] in _SUFFIX_WORDS:
+        words = words[:-1]
+    return " ".join(words)
+
+
+def _variants(phrase: str) -> list[str]:
+    base = target_words(phrase)
+    if not base:
+        return []
+    out = [base]
+    for tail in _CASE_TAILS:
+        if base.endswith(tail) and len(base) - len(tail) >= 2:
+            out.append(base[: -len(tail)])
+    return out
+
+
+def match_control(controls: list[Control], phrase: str) -> Control | None:
+    variants = _variants(phrase)
+    if not variants:
+        return None
+    for variant in variants:
+        found = [c for c in controls if norm_name(c.name) == variant]
+        unique = {(c.name, c.rect) for c in found}
+        if len(unique) == 1:
+            return found[0]
+        if len(unique) > 1:
+            return None
+    return None
+
+
+def ranked(controls: list[Control], limit: int) -> list[Control]:
+    seen: set[tuple[str, tuple[int, int, int, int]]] = set()
+    out: list[Control] = []
+    for c in sorted(controls, key=lambda c: (c.rect[1] // 24, c.rect[0])):
+        left, top, right, bottom = c.rect
+        if right - left < 4 or bottom - top < 4:
+            continue
+        key = (c.name, c.rect)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
+        if len(out) >= limit:
+            break
+    return out
+
+
+class ComWorker:
+    def __init__(self, init: Callable[[], None] | None = None, name: str = "kitt-uia") -> None:
+        self._init = init
+        self._name = name
+        self._jobs: queue.Queue | None = None
+        self._lock = threading.Lock()
+
+    def _start(self) -> queue.Queue:
+        jobs: queue.Queue = queue.Queue()
+
+        def loop() -> None:
+            if self._init is not None:
+                try:
+                    self._init()
+                except Exception:
+                    pass
+            while True:
+                item = jobs.get()
+                if item is None:
+                    return
+                fn, fut = item
+                if not fut.set_running_or_notify_cancel():
+                    continue
+                try:
+                    fut.set_result(fn())
+                except BaseException as exc:
+                    fut.set_exception(exc)
+
+        threading.Thread(target=loop, name=self._name, daemon=True).start()
+        return jobs
+
+    def submit(self, fn: Callable[[], Any]) -> Future:
+        fut: Future = Future()
+        with self._lock:
+            if self._jobs is None:
+                self._jobs = self._start()
+            self._jobs.put((fn, fut))
+        return fut
+
+    def abandon(self) -> None:
+        with self._lock:
+            jobs, self._jobs = self._jobs, None
+        if jobs is not None:
+            jobs.put(None)
+
+    async def call(self, fn: Callable[[], Any], timeout: float = CALL_TIMEOUT_S) -> Any:
+        fut = self.submit(fn)
+        try:
+            return await asyncio.wait_for(asyncio.wrap_future(fut), timeout)
+        except asyncio.TimeoutError:
+            self.abandon()
+            raise
+
+
+class UiaTree:
+    def __init__(self) -> None:
+        self._uia = None
+        self._mod = None
+
+    def _client(self):
+        if self._uia is None:
+            import comtypes.client
+
+            comtypes.client.GetModule("UIAutomationCore.dll")
+            from comtypes.gen import UIAutomationClient as uia
+
+            self._mod = uia
+            self._uia = comtypes.client.CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)
+        return self._uia, self._mod
+
+    def window(self) -> int:
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return 0
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return 0 if pid.value == os.getpid() else int(hwnd)
+
+    def controls(self) -> list[Control]:
+        hwnd = self.window()
+        if not hwnd:
+            return []
+        uia, mod = self._client()
+        root = uia.ElementFromHandle(hwnd)
+        cache = uia.CreateCacheRequest()
+        for prop in (
+            mod.UIA_NamePropertyId, mod.UIA_ControlTypePropertyId, mod.UIA_BoundingRectanglePropertyId,
+            mod.UIA_IsEnabledPropertyId, mod.UIA_IsOffscreenPropertyId, mod.UIA_IsInvokePatternAvailablePropertyId,
+        ):
+            cache.AddProperty(prop)
+        condition = uia.CreateAndCondition(
+            uia.CreatePropertyCondition(mod.UIA_IsControlElementPropertyId, True),
+            uia.CreatePropertyCondition(mod.UIA_IsEnabledPropertyId, True),
+        )
+        found = root.FindAllBuildCache(mod.TreeScope_Descendants, condition, cache)
+        out: list[Control] = []
+        for index in range(min(found.Length, MAX_CONTROLS * 4)):
+            el = found.GetElement(index)
+            role = _ROLE_NAMES.get(int(el.CachedControlType))
+            name = (el.CachedName or "").strip()
+            if role is None or not name or el.CachedIsOffscreen:
+                continue
+            box = el.CachedBoundingRectangle
+            rect = (int(box.left), int(box.top), int(box.right), int(box.bottom))
+            invokable = bool(el.GetCachedPropertyValue(mod.UIA_IsInvokePatternAvailablePropertyId))
+            out.append(Control(name[:80], role, rect, invokable, el))
+            if len(out) >= MAX_CONTROLS:
+                break
+        return out
+
+    def invoke(self, control: Control) -> bool:
+        if not control.invokable or control.ref is None:
+            return False
+        _, mod = self._client()
+        pattern = control.ref.GetCurrentPattern(mod.UIA_InvokePatternId)
+        if pattern is None:
+            return False
+        pattern.QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+        return True
+
+    def name_at(self, x: int, y: int) -> str:
+        uia, mod = self._client()
+        from ctypes import wintypes
+
+        el = uia.ElementFromPoint(wintypes.POINT(int(x), int(y)))
+        walker = uia.ControlViewWalker
+        for _ in range(4):
+            if el is None:
+                return ""
+            name = (el.CurrentName or "").strip()
+            if name and int(el.CurrentControlType) in _ROLE_NAMES:
+                return name[:80]
+            el = walker.GetParentElement(el)
+        return ""
+
+
+def com_init() -> None:
+    import comtypes
+
+    comtypes.CoInitializeEx(comtypes.COINIT_APARTMENTTHREADED)
+
+
+class UiReader:
+    def __init__(self, tree: UiTree | None, worker: ComWorker | None = None) -> None:
+        self.tree = tree
+        self._worker = worker or ComWorker(com_init if tree is not None and isinstance(tree, UiaTree) else None)
+
+    @property
+    def available(self) -> bool:
+        return self.tree is not None
+
+    async def _call(self, fn: Callable[[], Any], fallback: Any) -> Any:
+        if self.tree is None:
+            return fallback
+        try:
+            return await self._worker.call(fn)
+        except Exception:
+            return fallback
+
+    async def controls(self) -> list[Control]:
+        return await self._call(self.tree.controls, []) if self.tree else []
+
+    async def window(self) -> int:
+        return await self._call(self.tree.window, 0) if self.tree else 0
+
+    async def invoke(self, control: Control) -> bool:
+        return await self._call(lambda: self.tree.invoke(control), False) if self.tree else False
+
+    async def name_at(self, x: int, y: int) -> str:
+        return await self._call(lambda: self.tree.name_at(x, y), "") if self.tree else ""
+
+    async def find(self, phrase: str) -> Control | None:
+        return match_control(await self.controls(), phrase)
+
+
+def default_tree() -> UiTree | None:
+    if os.name != "nt":
+        return None
+    try:
+        import comtypes
+    except Exception:
+        return None
+    return UiaTree()

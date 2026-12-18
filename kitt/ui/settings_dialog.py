@@ -247,6 +247,11 @@ class SettingsDialog(QDialog):
         self._spn_meeting.setSpecialValueText(t("Kapalı"))
         self._spn_meeting.setValue(int(cfg.meeting_reminder_minutes))
         f_notice.addRow(t("Toplantı Uyarısı:"), self._spn_meeting)
+        f_control = self._group(v, t("Bilgisayar Kontrolü"))
+        self._cmb_approval = self._choice(
+            cfg.control_approval, (("Sadece önemliyse", "important"), ("Her adımda", "every"))
+        )
+        f_control.addRow(t("Onay İste:"), self._cmb_approval)
         self._add_page(t("Asistan"), page)
 
         page, v = self._page()
@@ -644,6 +649,7 @@ class SettingsDialog(QDialog):
             voice_fx_enabled=self._chk_fx.isChecked(),
             screen_hotkey=self._txt_screen_hotkey.text().strip() or "ctrl+alt+s",
             morning_brief_enabled=self._chk_brief.isChecked(),
+            control_approval=self._cmb_approval.currentData() or "important",
             morning_brief_time=self._txt_brief_time.text().strip(),
             meeting_reminder_minutes=int(self._spn_meeting.value()),
             wake_word_enabled=self._chk_wake.isChecked(),

@@ -14,7 +14,7 @@ class FakeOrchestrator:
         self._resp = resp
         self.calls = []
 
-    async def handle_input(self, text: str, origin: str = "telegram", attachments=None) -> OrchestratorResponse:
+    async def handle_input(self, text: str, origin: str = "telegram", attachments=None, spoken=False) -> OrchestratorResponse:
         self.calls.append((text, origin))
         return self._resp
 

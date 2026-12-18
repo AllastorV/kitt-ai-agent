@@ -30,8 +30,12 @@ from kitt.core.home_assistant import HomeAssistant
 from kitt.core.pc_settings import PcSettings
 from kitt.core.proactive import BriefClock, MeetingWatch, UpcomingEvents, parse_hhmm
 from kitt.core.reminders import ReminderStore
+from kitt.core.badges import BadgeBoard
 from kitt.core.control_session import ControlSession
 from kitt.core.esc_watch import EscWatcher
+from kitt.core.input_guard import InputGuard, KeyCounter, Win32Probe
+from kitt.core.ui_tree import UiReader, default_tree
+from kitt.core.verify import ClickCheck
 from kitt.core.step_labels import step_label
 from kitt.core.screen_control import ScreenControl, Win32Input
 from kitt.core.windows import WindowControl
@@ -98,6 +102,7 @@ def _setup_logging() -> None:
 
 
 APP_ICON = Path(__file__).resolve().parent.parent / "assets" / "kitt.ico"
+POINTER_LEAD_S = 0.18
 
 
 def _build_tray_icon() -> QIcon:
@@ -156,13 +161,16 @@ class KittApplication:
         self.control.subscribe(self._on_control_change)
         self.control.on_cancel(self._on_control_cancel)
         self.control.on_step(self._on_control_step)
-        self._esc = EscWatcher(self.control.cancel)
+        self._keys = KeyCounter()
+        self._esc = EscWatcher(self.control.cancel, on_confirm=self._confirm_key, counter=self._keys)
         self._overlay: ControlOverlay | None = None
         self.screen_control = ScreenControl(
             self._ask_screen_consent,
             self._look_at,
             input_backend=Win32Input(lambda: self.control.cancelled),
             capture_guard=self._capture_guard,
+            on_point=self._point_overlay,
+            point_delay=POINTER_LEAD_S,
         )
         self.assistant = AssistantActions(
             windows=WindowControl(),
@@ -175,8 +183,14 @@ class KittApplication:
             save_routines=self._save_routines,
             open_target=self._open_target,
             session=self.control,
+            approval=lambda: self.cfg.control_approval,
+            ui=UiReader(default_tree()),
+            guard=InputGuard(Win32Probe(self._keys) if sys.platform == "win32" else None),
+            badges=BadgeBoard(on_marks=self._show_marks),
+            check=ClickCheck(),
         )
         self.assistant.runner = self._run_system_action
+        self.assistant.confirm.listeners.append(self._sync_esc)
         self.active_window = ActiveWindow(self.assistant.windows.foreground)
         self.meetings = MeetingWatch(int(self.cfg.meeting_reminder_minutes))
         self.upcoming = UpcomingEvents()
@@ -206,6 +220,7 @@ class KittApplication:
             history_turns=self.cfg.brain_history_turns,
             on_steps=self.assistant.run_sequence,
             active_window=self.active_window,
+            quick_handler=self.assistant.quick,
         )
         self.telegram = TelegramChannel(
             cfg=self.cfg,
@@ -250,12 +265,44 @@ class KittApplication:
         self.cfg.routines = routines
         save_config(self.cfg, self._config_path)
 
-    async def _resolve_confirmation(self, text: str) -> str | None:
+    async def _resolve_confirmation(self, text: str, spoken: bool = False) -> str | None:
         self.control.reset()
         handled = await self.calendar_actions.resolve_confirmation(text)
         if handled:
             return handled
-        return await self.assistant.confirm.resolve(text)
+        return await self.assistant.confirm.resolve(text, spoken=spoken)
+
+    def _confirm_key(self) -> bool:
+        if not self.assistant.confirm.needs_key():
+            return False
+        self._schedule(self._confirm_by_key())
+        return True
+
+    async def _confirm_by_key(self) -> None:
+        self.control.reset()
+        text = await self.assistant.confirm.resolve_key()
+        if not text:
+            return
+        self._caption_reply(text)
+        await self.tts.speak_desktop(text)
+
+    def _sync_esc(self) -> None:
+        if sys.platform != "win32":
+            return
+        assistant = getattr(self, "assistant", None)
+        want = self.control.active or (assistant is not None and assistant.confirm.needs_key())
+        if want:
+            self._esc.arm()
+        else:
+            self._esc.disarm()
+
+    def _point_overlay(self, x: int, y: int) -> None:
+        if self._overlay is not None:
+            self._overlay.point_to(x, y)
+
+    def _show_marks(self, marks: list) -> None:
+        if self._overlay is not None:
+            self._overlay.set_marks(marks)
 
     def _attach_brain_tools(self, brain) -> None:
         if isinstance(brain, AnthropicBrain):
@@ -270,12 +317,7 @@ class KittApplication:
     def _on_control_change(self, active: bool, persona: str) -> None:
         if self._overlay is not None:
             self._overlay.set_state(active, persona)
-        if sys.platform != "win32":
-            return
-        if active:
-            self._esc.arm()
-        else:
-            self._esc.disarm()
+        self._sync_esc()
 
     def _on_control_step(self, text: str) -> None:
         if self._overlay is not None:

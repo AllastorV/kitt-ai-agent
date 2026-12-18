@@ -10,16 +10,38 @@ WM_SYSKEYDOWN = 0x0104
 WM_QUIT = 0x0012
 WM_SYNC = 0x8001
 VK_ESCAPE = 0x1B
+VK_RETURN = 0x0D
+VK_CONTROL = 0x11
 LLKHF_INJECTED = 0x10
+_QUIET_KEYS = frozenset({VK_ESCAPE, VK_RETURN, 0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5})
+
+
+def _real_down(message: int, flags: int) -> bool:
+    return message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not flags & LLKHF_INJECTED
 
 
 def is_stop_key(message: int, vk: int, flags: int) -> bool:
-    return message in (WM_KEYDOWN, WM_SYSKEYDOWN) and vk == VK_ESCAPE and not flags & LLKHF_INJECTED
+    return _real_down(message, flags) and vk == VK_ESCAPE
+
+
+def is_confirm_key(message: int, vk: int, flags: int, ctrl_down: bool) -> bool:
+    return _real_down(message, flags) and vk == VK_RETURN and ctrl_down
+
+
+def counts_as_typing(message: int, vk: int, flags: int) -> bool:
+    return _real_down(message, flags) and vk not in _QUIET_KEYS
 
 
 class EscWatcher:
-    def __init__(self, on_escape: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        on_escape: Callable[[], None],
+        on_confirm: Callable[[], bool] | None = None,
+        counter=None,
+    ) -> None:
         self._on_escape = on_escape
+        self._on_confirm = on_confirm
+        self._counter = counter
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._thread_id = 0
@@ -77,12 +99,23 @@ class EscWatcher:
         def proc(code: int, wparam: int, lparam: int) -> int:
             if code >= 0:
                 info = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                if is_stop_key(int(wparam), int(info.vkCode), int(info.flags)):
+                message, vk, flags = int(wparam), int(info.vkCode), int(info.flags)
+                if is_stop_key(message, vk, flags):
                     try:
                         self._on_escape()
                     except Exception:
                         pass
                     return 1
+                if self._on_confirm is not None and is_confirm_key(
+                    message, vk, flags, bool(user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+                ):
+                    try:
+                        if self._on_confirm():
+                            return 1
+                    except Exception:
+                        pass
+                elif self._counter is not None and counts_as_typing(message, vk, flags):
+                    self._counter.bump()
             return user32.CallNextHookEx(hook, code, wparam, lparam)
 
         self._proc = HOOKPROC(proc)

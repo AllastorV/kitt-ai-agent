@@ -93,6 +93,7 @@ class TelegramChannel:
         send_voice: SendVoiceFn,
         send_text: SendTextFn,
         attachments: list[str] | None = None,
+        spoken: bool = False,
     ) -> None:
         if not self.is_authorized(user_id):
             return
@@ -103,7 +104,7 @@ class TelegramChannel:
             return
         _LOG.info("tg_in user=%s len=%d", user_id, len(text))
         await self._send_action(chat_id, "typing")
-        resp = await self._orchestrator.handle_input(text, origin="telegram", attachments=attachments)
+        resp = await self._orchestrator.handle_input(text, origin="telegram", attachments=attachments, spoken=spoken)
         _LOG.info("tg_brain_done spoken_len=%d", len(resp.spoken_text or ""))
         if self._speaks() and resp.spoken_text:
             ogg: Path | None = None
@@ -303,7 +304,7 @@ class TelegramChannel:
             if not transcript:
                 return
             await self.process_text_message(
-                uid, update.effective_chat.id, transcript, self._send_voice_bot, self._send_text_bot
+                uid, update.effective_chat.id, transcript, self._send_voice_bot, self._send_text_bot, spoken=True
             )
 
         async def _on_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

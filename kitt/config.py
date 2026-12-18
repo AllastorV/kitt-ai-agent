@@ -45,6 +45,7 @@ class KittConfig:
     meeting_reminder_minutes: int = 10
     wake_word_enabled: bool = False
     api_tools: bool = False
+    control_approval: str = "important"
     ha_url: str = ""
     ha_token: str = ""
     routines: dict[str, list[list[str]]] = field(default_factory=dict)
