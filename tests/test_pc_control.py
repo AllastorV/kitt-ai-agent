@@ -488,3 +488,118 @@ async def test_anthropic_brain_without_tools_sends_none():
     brain._client = SimpleNamespace(messages=msgs)
     decision = await brain.decide("selam", "", "", [])
     assert decision.spoken_reply == "Merhaba." and "tools" not in msgs.calls[0]
+
+
+def test_control_session_notifies_once_and_cancels():
+    from kitt.core.control_session import ControlSession
+
+    events = []
+    session = ControlSession(lambda: "karr")
+    session.subscribe(lambda active, persona: events.append((active, persona)))
+    assert not session.cancel()
+    with session.running():
+        with session.running():
+            assert session.cancel()
+            assert not session.cancel()
+    assert events == [(True, "karr"), (False, "karr")]
+    assert session.cancelled
+    session.reset()
+    assert not session.cancelled
+
+
+def test_escape_key_filter():
+    from kitt.core.esc_watch import LLKHF_INJECTED, VK_ESCAPE, WM_KEYDOWN, is_stop_key
+
+    assert is_stop_key(WM_KEYDOWN, VK_ESCAPE, 0)
+    assert not is_stop_key(WM_KEYDOWN, VK_ESCAPE, LLKHF_INJECTED)
+    assert not is_stop_key(0x0101, VK_ESCAPE, 0)
+    assert not is_stop_key(WM_KEYDOWN, 0x41, 0)
+
+
+@pytest.mark.asyncio
+async def test_escape_stops_sequence_mid_way(tmp_path):
+    asst, _, _, log = make_assistant(tmp_path)
+    states = []
+    asst.session.subscribe(lambda active, persona: states.append(active))
+    original = asst.runner
+
+    async def runner(action, arg):
+        result = await original(action, arg)
+        if action == "window_min":
+            asst.session.cancel()
+        return result
+
+    asst.runner = runner
+    ok, msg = await asst.run_sequence([("window_focus", "chrome"), ("window_min", "chrome"), ("window_max", "chrome")])
+    assert not ok and "Durduruldu" in msg
+    assert ("window_max", "chrome") not in log
+    assert states[0] is True and states[-1] is False
+    ok, msg = await asst.run("window_focus", "chrome")
+    assert not ok
+    asst.session.reset()
+    assert (await asst.run("window_focus", "chrome"))[0]
+
+
+@pytest.mark.asyncio
+async def test_escape_clears_pending_confirmation(tmp_path):
+    asst, *_ = make_assistant(tmp_path)
+    asst.session.on_cancel(asst.confirm.clear)
+    with asst.session.running():
+        await asst.run_sequence([("window_focus", "chrome"), ("shutdown", "")])
+        assert asst.confirm.has_pending()
+        asst.session.cancel()
+    assert not asst.confirm.has_pending()
+
+
+def test_typing_stops_when_cancelled():
+    from kitt.core.screen_control import Win32Input
+
+    sent = []
+    flag = {"stop": False}
+    backend = Win32Input(lambda: flag["stop"])
+
+    def fake_send(code):
+        sent.append(code)
+        if len(sent) == 2:
+            flag["stop"] = True
+
+    backend._send_unicode = fake_send
+    backend.type_text("merhaba")
+    assert len(sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_capture_guard_wraps_grab(tmp_path):
+    calls = []
+
+    async def ask():
+        return "once"
+
+    async def on_look(path, q):
+        return ""
+
+    def fake_grab(path):
+        calls.append("grab")
+        Path(path).write_bytes(b"png")
+        return ScreenMap(1.0, 0, 0)
+
+    sc = ScreenControl(ask, on_look, grab_fn=fake_grab, capture_guard=lambda hidden: calls.append(hidden))
+    await sc.look("")
+    assert calls == [True, "grab", False]
+
+
+@pytest.mark.asyncio
+async def test_anthropic_brain_stops_tool_loop():
+    brain = AnthropicBrain(KittConfig(api_model="claude-haiku-5-5", api_tools=True))
+
+    async def runner(name, data):
+        return "ok: -"
+
+    brain.tool_runner = runner
+    brain.stop_check = lambda: True
+    msgs = FakeMessages([
+        _Block(stop_reason="tool_use", content=[_Block(type="tool_use", id="t1", name="run_action", input={"action": "window_min", "arg": "x"})]),
+    ])
+    brain._client = SimpleNamespace(messages=msgs)
+    decision = await brain.decide("küçült", "", "", [])
+    assert decision.spoken_reply == "Durdurdum." and len(msgs.calls) == 1

@@ -6,6 +6,7 @@ import json
 import logging
 import sys
 import threading
+import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -28,7 +29,9 @@ from kitt.core.home_assistant import HomeAssistant
 from kitt.core.pc_settings import PcSettings
 from kitt.core.proactive import BriefClock, MeetingWatch, parse_hhmm
 from kitt.core.reminders import ReminderStore
-from kitt.core.screen_control import ScreenControl
+from kitt.core.control_session import ControlSession
+from kitt.core.esc_watch import EscWatcher
+from kitt.core.screen_control import ScreenControl, Win32Input
 from kitt.core.windows import WindowControl
 from kitt.core.focus import FocusMode
 from kitt.core.gcal import GoogleCalendar
@@ -47,6 +50,7 @@ from kitt.ui.hud_more import fetch_weather, weather_summary
 from kitt.ui.hud_tools import CROPS, IMAGE_OPS
 from kitt.ui.orb_window import OrbWindow
 from kitt.ui.caption import CaptionBar
+from kitt.ui.control_overlay import ControlOverlay
 from kitt.ui.pet import PET_MODES, SPRITES_PATH, PetWindow, load_sprites
 from kitt.ui.consent_dialog import ask_screen_consent
 from kitt.ui.settings_dialog import SettingsDialog
@@ -145,7 +149,17 @@ class KittApplication:
         self.calendar_actions = CalendarActions(self.calendar, self._show_calendar)
         self.vault_search = VaultSearch(self.cfg.obsidian_vault_path)
         self.home = HomeAssistant(self.cfg.ha_url, self.cfg.ha_token)
-        self.screen_control = ScreenControl(self._ask_screen_consent, self._look_at)
+        self.control = ControlSession(self._persona)
+        self.control.subscribe(self._on_control_change)
+        self.control.on_cancel(self._on_control_cancel)
+        self._esc = EscWatcher(self.control.cancel)
+        self._overlay: ControlOverlay | None = None
+        self.screen_control = ScreenControl(
+            self._ask_screen_consent,
+            self._look_at,
+            input_backend=Win32Input(lambda: self.control.cancelled),
+            capture_guard=self._capture_guard,
+        )
         self.assistant = AssistantActions(
             windows=WindowControl(),
             settings=PcSettings(),
@@ -156,6 +170,7 @@ class KittApplication:
             routines=self.cfg.routines,
             save_routines=self._save_routines,
             open_target=self._open_target,
+            session=self.control,
         )
         self.assistant.runner = self._run_system_action
         self.meetings = MeetingWatch(int(self.cfg.meeting_reminder_minutes))
@@ -227,6 +242,7 @@ class KittApplication:
         save_config(self.cfg, self._config_path)
 
     async def _resolve_confirmation(self, text: str) -> str | None:
+        self.control.reset()
         handled = await self.calendar_actions.resolve_confirmation(text)
         if handled:
             return handled
@@ -235,6 +251,42 @@ class KittApplication:
     def _attach_brain_tools(self, brain) -> None:
         if isinstance(brain, AnthropicBrain):
             brain.tool_runner = self._brain_tool
+            brain.stop_check = lambda: self.control.cancelled
+
+    def _persona(self) -> str:
+        orchestrator = getattr(self, "orchestrator", None)
+        return orchestrator.persona if orchestrator is not None else "kitt"
+
+    def _on_control_change(self, active: bool, persona: str) -> None:
+        if self._overlay is not None:
+            self._overlay.set_state(active, persona)
+        if sys.platform != "win32":
+            return
+        if active:
+            self._esc.start()
+        else:
+            self._esc.stop()
+
+    def _on_control_cancel(self) -> None:
+        _LOG.info("control_cancelled_by_escape")
+        self.assistant.confirm.clear()
+        if self._overlay is not None:
+            self._overlay.show_stopped()
+
+    def _capture_guard(self, hidden: bool) -> None:
+        overlay = self._overlay
+        if overlay is None or self._gui is None or overlay.excluded or not overlay.isVisible():
+            return
+        done = threading.Event()
+
+        def apply() -> None:
+            overlay.setWindowOpacity(0.0 if hidden else 1.0)
+            done.set()
+
+        self._gui.call.emit(apply)
+        done.wait(0.5)
+        if hidden:
+            time.sleep(0.08)
 
     async def _brain_tool(self, name: str, data: dict) -> object:
         if name == "run_action":
@@ -989,6 +1041,7 @@ class KittApplication:
         self._hud.on_timer_done = self._on_timer_done
         self._hud.on_calendar_delete = lambda event_id: self._schedule(self._confirm_calendar_delete(event_id))
         self._caption = CaptionBar(self.bus)
+        self._overlay = ControlOverlay()
         self._caption.set_enabled(self.cfg.captions_enabled or self.cfg.silent_mode)
         self.bus.set_state(KittState.BOOT, "startup")
         QTimer.singleShot(1800, lambda: self.bus.set_state(KittState.IDLE, ""))
@@ -1049,6 +1102,7 @@ class KittApplication:
         if self._wake is not None:
             self._wake.stop()
             self._wake = None
+        self._esc.stop()
         if self._loop is not None and self._loop.is_running():
             self._loop.call_soon_threadsafe(self._loop.stop)
         if self._bg_thread is not None and self._bg_thread.is_alive():
@@ -1063,6 +1117,8 @@ class KittApplication:
             self._hud.close()
         if self._caption is not None:
             self._caption.close()
+        if self._overlay is not None:
+            self._overlay.close()
         if self._tray is not None:
             self._tray.hide()
         qt_app = QApplication.instance()

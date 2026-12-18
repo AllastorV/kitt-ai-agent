@@ -874,6 +874,7 @@ class AnthropicBrain(BrainProvider):
         super().__init__(cfg)
         self._client = None
         self.tool_runner = None
+        self.stop_check = lambda: False
 
     def _tools_on(self) -> bool:
         return bool(getattr(self._cfg, "api_tools", False)) and self.tool_runner is not None
@@ -951,6 +952,8 @@ class AnthropicBrain(BrainProvider):
                 except Exception as exc:
                     content = f"error: {exc}"
                 results.append({"type": "tool_result", "tool_use_id": block.id, "content": content})
+            if self.stop_check():
+                return BrainDecision(kind="direct_reply", spoken_reply=t("Durdurdum."))
             kwargs["messages"] = [
                 *kwargs["messages"],
                 {"role": "assistant", "content": resp.content},

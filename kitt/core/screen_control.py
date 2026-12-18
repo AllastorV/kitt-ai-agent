@@ -107,6 +107,9 @@ def parse_combo(arg: str) -> list[int]:
 
 
 class Win32Input:
+    def __init__(self, stop: Callable[[], bool] = lambda: False) -> None:
+        self._stop = stop
+
     def click(self, x: int, y: int) -> None:
         user32 = ctypes.windll.user32
         user32.SetProcessDPIAware()
@@ -123,6 +126,8 @@ class Win32Input:
 
     def type_text(self, text: str) -> None:
         for ch in text:
+            if self._stop():
+                return
             self._send_unicode(ord(ch))
 
     def _send_unicode(self, code: int) -> None:
@@ -154,6 +159,7 @@ class ScreenControl:
         grab_fn: Callable[[Path], ScreenMap] = grab,
         save_dir: Callable[[], Path] = screenshots_dir,
         input_backend: Win32Input | None = None,
+        capture_guard: Callable[[bool], None] = lambda hidden: None,
     ) -> None:
         self.consent = ScreenConsent()
         self._ask = ask_consent
@@ -161,6 +167,7 @@ class ScreenControl:
         self._grab = grab_fn
         self._save_dir = save_dir
         self._input = input_backend
+        self._guard = capture_guard
         self._map: ScreenMap | None = None
 
     async def consented(self) -> bool:
@@ -177,7 +184,7 @@ class ScreenControl:
             return False, t("Ekrana bakma izni verilmedi.")
         path = temp_shot_path()
         try:
-            self._map = self._grab(path)
+            self._map = await asyncio.to_thread(self._capture, path)
             answer = await self._on_look(path, question or t("Ekrana bak; ne gördüğünü ve dikkat etmem gereken bir şey varsa kısaca söyle."))
         finally:
             path.unlink(missing_ok=True)
@@ -188,15 +195,22 @@ class ScreenControl:
             return None
         path = temp_shot_path()
         try:
-            self._map = await asyncio.to_thread(self._grab, path)
+            self._map = await asyncio.to_thread(self._capture, path)
             return path.read_bytes()
         finally:
             path.unlink(missing_ok=True)
 
     def save(self) -> tuple[bool, str]:
         target = self._save_dir() / f"ekran_{datetime.now():%Y%m%d_%H%M%S}.png"
-        self._grab(target)
+        self._capture(target)
         return True, t("Ekran görüntüsü kaydedildi: {name}", name=target.name)
+
+    def _capture(self, path: Path) -> ScreenMap:
+        self._guard(True)
+        try:
+            return self._grab(path)
+        finally:
+            self._guard(False)
 
     def describe_input(self, action: str, arg: str) -> str:
         if action == "mouse_click":

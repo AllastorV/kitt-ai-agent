@@ -26,6 +26,9 @@ class ConfirmGate:
         self._pending = Pending(summary, run, self._clock() + CONFIRM_SECONDS)
         return t("Emin misin: {summary}? Onay için evet, vazgeçmek için hayır de.", summary=summary)
 
+    def clear(self) -> None:
+        self._pending = None
+
     def has_pending(self) -> bool:
         if self._pending is not None and self._clock() > self._pending.expires:
             self._pending = None

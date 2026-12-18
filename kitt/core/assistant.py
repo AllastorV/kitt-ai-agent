@@ -7,6 +7,7 @@ from typing import Awaitable, Callable
 
 from kitt.core.apps import AppIndex
 from kitt.core.confirm import ConfirmGate
+from kitt.core.control_session import ControlSession
 from kitt.core.home_assistant import HA_ACTIONS, HomeAssistant
 from kitt.core.i18n import t
 from kitt.core.pc_settings import POWER_ACTIONS, SETTINGS_ACTIONS, PcSettings
@@ -21,6 +22,7 @@ ASSISTANT_ACTIONS = (
     WINDOW_ACTIONS | SETTINGS_ACTIONS | ROUTINE_ACTIONS | REMINDER_ACTIONS | HA_ACTIONS | SCREEN_ACTIONS
 )
 MAX_STEPS = 6
+CONTROL_ACTIONS = WINDOW_ACTIONS | INPUT_ACTIONS
 
 
 def _join(parts: list[str]) -> str:
@@ -40,6 +42,7 @@ class AssistantActions:
         save_routines: Callable[[dict[str, list[list[str]]]], None],
         open_target: Callable[[str], None],
         now: Callable[[], datetime] = datetime.now,
+        session: ControlSession | None = None,
     ) -> None:
         self.windows = windows
         self.settings = settings
@@ -52,6 +55,7 @@ class AssistantActions:
         self._open = open_target
         self._now = now
         self.confirm = ConfirmGate()
+        self.session = session or ControlSession()
         self.runner: Runner | None = None
         self._depth = 0
 
@@ -84,8 +88,17 @@ class AssistantActions:
     async def run_sequence(self, steps: list[tuple[str, str]]) -> tuple[bool, str]:
         if self.runner is None:
             return False, t("Sistem komutları bu kanalda bağlı değil.")
+        with self.session.running():
+            return await self._sequence(steps)
+
+    async def _sequence(self, steps: list[tuple[str, str]]) -> tuple[bool, str]:
         details: list[str] = []
         for index, (action, arg) in enumerate(steps[:MAX_STEPS * 2]):
+            if self.session.cancelled:
+                details.append(t("Durduruldu."))
+                if index:
+                    details.append(t("{done} adım yapıldı, kalanlar durduruldu.", done=index))
+                return False, _join(details)
             summary = await self.gate_summary(action, arg)
             if summary:
                 rest = list(steps[index:])
@@ -108,6 +121,14 @@ class AssistantActions:
         return ok2, _join([detail, rest])
 
     async def execute(self, action: str, arg: str) -> tuple[bool, str]:
+        if action not in CONTROL_ACTIONS:
+            return await self._execute(action, arg)
+        if self.session.cancelled:
+            return False, t("Durduruldu.")
+        with self.session.running():
+            return await self._execute(action, arg)
+
+    async def _execute(self, action: str, arg: str) -> tuple[bool, str]:
         arg = (arg or "").strip()
         try:
             if action in WINDOW_ACTIONS:

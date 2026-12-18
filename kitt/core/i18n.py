@@ -439,4 +439,8 @@ EN: dict[str, str] = {
     "Notlar": "Notes",
     "Ajanlar": "Agents",
     "Kasa Işığı": "Case Lighting",
+    "Durduruldu": "Stopped",
+    "Durduruldu.": "Stopped.",
+    "Durdurmak için Esc": "Esc to stop",
+    "Durdurdum.": "I stopped.",
 }
