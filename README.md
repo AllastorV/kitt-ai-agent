@@ -140,7 +140,7 @@ Settings > Beyin > Hız holds the speed options.
 
 ## Installation
 
-The quickest way: clone the repository and double-click **`KITT.exe`**. On first run it opens a setup window that creates `.venv` and installs the requirements (with `uv` if you have it, otherwise `py -3.11`), adds a **K.I.T.T.** shortcut with the orb icon to your desktop and starts the app. After that, the exe or the shortcut starts K.I.T.T. directly.
+The quickest way: download **`KITT.exe`** and run it. A setup window shows where K.I.T.T. will go (default `%LOCALAPPDATA%\Programs\KITT`), copies the app, creates a Python 3.11 environment with `uv` (installing `uv` if needed) and downloads the requirements with a progress bar, no console windows. It puts a **K.I.T.T.** shortcut with the orb icon on your desktop. After that the shortcut starts K.I.T.T. directly. Running a newer `KITT.exe` again updates the install. Settings and keys stay in `%APPDATA%\kitt` and are kept across reinstalls. To rebuild the exe: `uvx --python 3.11 --with pillow --with pyinstaller python launcher/build.py`.
 
 Manual setup:
 
