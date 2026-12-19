@@ -247,7 +247,10 @@ class BrowserCdpTool:
         expr = (
             f"(() => {{ const el = document.querySelector({json.dumps(selector)}); "
             "if (!el) return 'MISSING'; el.focus(); "
-            f"el.value = {json.dumps(value)}; "
+            f"const v = {json.dumps(value)}; "
+            "if (el.isContentEditable) { el.textContent = v; } else { "
+            "const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value'); "
+            "if (d && d.set) { d.set.call(el, v); } else { el.value = v; } } "
             "el.dispatchEvent(new Event('input', {bubbles:true})); "
             "el.dispatchEvent(new Event('change', {bubbles:true})); return 'OK'; })()"
         )

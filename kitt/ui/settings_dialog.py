@@ -759,9 +759,13 @@ class SettingsDialog(QDialog):
         def _work() -> None:
             try:
                 cal.authorize()
-                self._sig_calendar.emit("")
-            except (CalendarError, OSError, ValueError) as exc:
-                self._sig_calendar.emit(str(exc) or "error")
+                err = ""
+            except Exception as exc:
+                err = str(exc) or "error"
+            try:
+                self._sig_calendar.emit(err)
+            except RuntimeError:
+                pass
 
         threading.Thread(target=_work, daemon=True).start()
 

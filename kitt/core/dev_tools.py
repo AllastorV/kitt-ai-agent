@@ -35,6 +35,7 @@ GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly https://www.google
 SPOTIFY_AUTH_URL = "https://accounts.spotify.com/authorize"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 SPOTIFY_API = "https://api.spotify.com/v1"
+TODOIST_API = "https://api.todoist.com/api/v1"
 SPOTIFY_SCOPE = "user-read-playback-state user-modify-playback-state playlist-read-private"
 _TOKEN_SECRET_FIELDS = ("access_token", "refresh_token")
 _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
@@ -488,6 +489,8 @@ class SpotifyTool:
             if payload is not None:
                 headers["Content-Type"] = "application/json"
                 body = json.dumps(payload).encode("utf-8")
+            if body is None and method in ("POST", "PUT"):
+                body = b""
             status, raw = self._http(method, f"{SPOTIFY_API}/{path.lstrip('/')}", headers, body)
             if status == 401 and attempt == 0:
                 continue
@@ -620,10 +623,12 @@ class ExternalTasksTool:
 
     def _list_service(self, svc: str, cfg: dict[str, str]) -> list[str]:
         if svc == "todoist":
-            st, raw = self._http("GET", "https://api.todoist.com/rest/v2/tasks", {"Authorization": f"Bearer {cfg['todoist_token']}"}, None)
+            st, raw = self._http("GET", f"{TODOIST_API}/tasks?limit=8", {"Authorization": f"Bearer {cfg['todoist_token']}"}, None)
             if st >= 400:
                 raise RuntimeError(f"Todoist {st}")
-            return [str(x.get("content", "")) for x in json.loads(raw.decode() or "[]")[:8]]
+            data = json.loads(raw.decode("utf-8", errors="replace") or "[]")
+            items = (data.get("results") or []) if isinstance(data, dict) else data
+            return [str(x.get("content", "")) for x in items[:8] if isinstance(x, dict)]
         if svc == "linear":
             q = {"query": "{ issues(first: 8, filter: { state: { type: { nin: [\"completed\", \"canceled\"] } } }) { nodes { identifier title } } }"}
             st, raw = self._http("POST", "https://api.linear.app/graphql", {"Authorization": cfg["linear_api_key"], "Content-Type": "application/json"}, json.dumps(q).encode())
@@ -668,7 +673,7 @@ class ExternalTasksTool:
 
     def _add_service(self, svc: str, title: str, cfg: dict[str, str]) -> None:
         if svc == "todoist":
-            st, _ = self._http("POST", "https://api.todoist.com/rest/v2/tasks", {"Authorization": f"Bearer {cfg['todoist_token']}", "Content-Type": "application/json"}, json.dumps({"content": title}).encode())
+            st, _ = self._http("POST", f"{TODOIST_API}/tasks", {"Authorization": f"Bearer {cfg['todoist_token']}", "Content-Type": "application/json"}, json.dumps({"content": title}).encode())
             if st >= 400:
                 raise RuntimeError(f"Todoist {st}")
             return

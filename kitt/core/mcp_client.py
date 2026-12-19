@@ -17,7 +17,8 @@ from kitt.core.i18n import t
 
 MCP_ACTIONS = frozenset({"mcp_servers", "mcp_tools", "mcp_call"})
 PROTOCOL_VERSION = "2024-11-05"
-_READ_PREFIXES = ("get_", "list_", "read_", "search_", "find_", "status", "inspect_", "describe_")
+_READ_PREFIXES = ("get_", "list_", "read_", "search_", "find_", "inspect_", "describe_")
+_WRITE_WORDS = ("set", "update", "write", "create", "delete", "remove", "replace", "send", "post", "move", "edit", "add", "put", "run", "exec", "kill", "drop", "push", "merge", "close", "reset")
 _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
 HttpFn = Callable[[str, dict[str, str], bytes, float], tuple[int, dict[str, str], bytes]]
@@ -60,7 +61,17 @@ class McpServerSpec:
         )
 
 
-def _extract_sse_json(raw: bytes) -> dict[str, Any]:
+def is_read_only_tool(name: str) -> bool:
+    low = name.lower()
+    if low == "status":
+        return True
+    if not low.startswith(_READ_PREFIXES):
+        return False
+    words = low.replace("-", "_").split("_")[1:]
+    return not any(word in _WRITE_WORDS for word in words)
+
+
+def _extract_sse_json(raw: bytes, req_id: int | None = None) -> dict[str, Any]:
     text = raw.decode("utf-8", errors="replace").strip()
     if not text:
         return {}
@@ -72,9 +83,15 @@ def _extract_sse_json(raw: bytes) -> dict[str, Any]:
             chunk = line[5:].strip()
             if chunk and chunk != "[DONE]":
                 try:
-                    last = json.loads(chunk)
+                    data = json.loads(chunk)
                 except ValueError:
-                    pass
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                if req_id is not None and data.get("id") == req_id:
+                    return data
+                if "result" in data or "error" in data:
+                    last = data
     return last
 
 
@@ -252,7 +269,7 @@ class HttpMcpSession:
                 self._session_id = value
         if status >= 400:
             raise RuntimeError(f"HTTP {status}")
-        data = _extract_sse_json(raw)
+        data = _extract_sse_json(raw, req_id)
         if "error" in data and data["error"] is not None:
             err = data["error"]
             raise RuntimeError(err.get("message", str(err)) if isinstance(err, dict) else str(err))
@@ -349,7 +366,7 @@ class McpTool:
             server, tool, _ = parse_mcp_call(arg)
         except ValueError:
             return ""
-        if tool.lower().startswith(_READ_PREFIXES):
+        if is_read_only_tool(tool):
             return ""
         return t("{server} MCP sunucusunda {tool} aracını çalıştırmak", server=server, tool=tool)
 

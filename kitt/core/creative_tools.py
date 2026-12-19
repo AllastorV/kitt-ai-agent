@@ -65,7 +65,7 @@ def discover_ytdlp() -> list[str]:
     return [sys.executable, "-m", "yt_dlp"]
 
 
-def _run_proc(cmd: list[str], timeout: float = 600.0) -> tuple[int, str]:
+def _run_proc(cmd: list[str], timeout: float = 6 * 3600.0) -> tuple[int, str]:
     done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=_NO_WIN)
     out = (done.stdout + "\n" + done.stderr).strip()
     return done.returncode, out[-400:]
@@ -114,7 +114,7 @@ class BlenderTool:
                 "s.render.engine='BLENDER_EEVEE_NEXT' if 'BLENDER_EEVEE_NEXT' in {i.identifier for i in s.render.bl_rna.properties['engine'].enum_items} else 'BLENDER_EEVEE'; "
                 f"s.frame_start=1; s.frame_end={frames}; s.render.filepath={json.dumps(str(out_dir / 'frame_'))}; bpy.ops.render.render(animation=True)"
             )
-            cmd = [exe, "--background", str(src), "--python-expr", expr]
+            cmd = [exe, "--background", str(src), "--python-exit-code", "1", "--python-expr", expr]
 
             async def work(progress) -> tuple[bool, str]:
                 code, out = await asyncio.to_thread(self._runner, cmd)
@@ -140,7 +140,7 @@ class BlenderTool:
                 op = f"bpy.ops.export_scene.fbx(filepath={quoted})"
             else:
                 op = f"bpy.ops.wm.obj_export(filepath={quoted})"
-            cmd = [exe, "--background", str(src), "--python-expr", f"import bpy; {op}"]
+            cmd = [exe, "--background", str(src), "--python-exit-code", "1", "--python-expr", f"import bpy; {op}"]
 
             async def work(progress) -> tuple[bool, str]:
                 code, out = await asyncio.to_thread(self._runner, cmd)
@@ -160,7 +160,7 @@ class BlenderTool:
             "assert o and o.type=='CAMERA', 'camera'; "
             f"bpy.context.scene.camera=o; bpy.ops.wm.save_as_mainfile(filepath={json.dumps(str(backup))})"
         )
-        code, out = await asyncio.to_thread(self._runner, [exe, "--background", str(src), "--python-expr", expr])
+        code, out = await asyncio.to_thread(self._runner, [exe, "--background", str(src), "--python-exit-code", "1", "--python-expr", expr])
         if code != 0:
             return False, t("Blender kamerası değiştirilemedi: {err}", err=out[:120] or cam)
         return True, t("Kamera {cam} yapıldı, yeni dosya: {name}", cam=cam, name=backup.name)
