@@ -5,6 +5,10 @@ import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from kitt.core.secret_store import protect_fields, unprotect_fields
+
+SECRET_FIELDS = ("telegram_token", "ha_token")
+
 
 def default_config_path() -> Path:
     appdata = os.environ.get("APPDATA")
@@ -102,18 +106,26 @@ def load_config(path: Path | None = None) -> KittConfig:
     raw = json.loads(target.read_text(encoding="utf-8"))
     defaults = asdict(KittConfig())
     merged = {k: raw.get(k, v) for k, v in defaults.items()}
-    return KittConfig(**merged)
+    decrypted, had_plain = unprotect_fields(merged, SECRET_FIELDS)
+    cfg = KittConfig(**decrypted)
+    if had_plain:
+        try:
+            save_config(cfg, target)
+        except OSError:
+            pass
+    return cfg
 
 
 def save_config(cfg: KittConfig, path: Path | None = None) -> None:
     target = path or default_config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(asdict(cfg), indent=2, ensure_ascii=False), encoding="utf-8")
+    stored = protect_fields(asdict(cfg), SECRET_FIELDS)
+    target.write_text(json.dumps(stored, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def redact_config(cfg: KittConfig) -> dict[str, object]:
     data = asdict(cfg)
-    for key in ("telegram_token", "ha_token"):
+    for key in SECRET_FIELDS:
         if data.get(key):
             data[key] = "***"
     return data

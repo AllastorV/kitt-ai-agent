@@ -18,6 +18,10 @@ from typing import Callable
 
 from kitt.config import default_config_path
 from kitt.core.i18n import language
+from kitt.core.secret_store import protect_fields, unprotect, unprotect_fields
+
+_TOKEN_SECRET_FIELDS = ("access_token", "refresh_token")
+_CLIENT_SECRET_FIELDS = ("client_id", "client_secret")
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -99,6 +103,24 @@ def _key(text: str) -> str:
 
 def default_token_path() -> Path:
     return default_config_path().parent / "google_token.json"
+
+
+def default_client_path() -> Path:
+    return default_config_path().parent / "google_client.json"
+
+
+def import_client_secret(src: Path, dest: Path | None = None) -> Path:
+    data = json.loads(src.read_text(encoding="utf-8"))
+    container = "installed" if "installed" in data else ("web" if "web" in data else "")
+    info = data[container] if container else data
+    if not isinstance(info, dict) or not info.get("client_id"):
+        raise CalendarError("client_id")
+    protected = protect_fields(info, _CLIENT_SECRET_FIELDS)
+    stored = {**data, container: protected} if container else protected
+    target = dest or default_client_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(stored, indent=2, ensure_ascii=False), encoding="utf-8")
+    return target
 
 
 def urllib_http(method: str, url: str, headers: dict[str, str], body: bytes | None) -> tuple[int, bytes]:
@@ -348,19 +370,30 @@ class GoogleCalendar:
             raise NotConnected("client")
         data = json.loads(Path(self.client_path).read_text(encoding="utf-8"))
         info = data.get("installed") or data.get("web") or data
-        if not info.get("client_id"):
+        client_id = unprotect(str(info.get("client_id", "")))
+        if not client_id:
             raise CalendarError("client_id")
-        return str(info["client_id"]), str(info.get("client_secret", ""))
+        return client_id, unprotect(str(info.get("client_secret", "")))
 
     def _load_token(self) -> dict:
         try:
-            return json.loads(self.token_path.read_text(encoding="utf-8"))
+            raw = json.loads(self.token_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
+        if not isinstance(raw, dict):
+            return {}
+        decrypted, had_plain = unprotect_fields(raw, _TOKEN_SECRET_FIELDS)
+        if had_plain:
+            try:
+                self._save_token(decrypted)
+            except OSError:
+                pass
+        return decrypted
 
     def _save_token(self, token: dict) -> None:
         self.token_path.parent.mkdir(parents=True, exist_ok=True)
-        self.token_path.write_text(json.dumps(token), encoding="utf-8")
+        stored = protect_fields(token, _TOKEN_SECRET_FIELDS)
+        self.token_path.write_text(json.dumps(stored), encoding="utf-8")
 
     def disconnect(self) -> None:
         try:

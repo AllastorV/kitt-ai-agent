@@ -172,7 +172,9 @@ def test_refreshes_expired_token_and_retries_401(tmp_path):
     assert http.calls[0][2]["Authorization"] == "Bearer old"
     assert http.calls[1][1] == gcal.TOKEN_URL
     assert http.calls[2][2]["Authorization"].startswith("Bearer tok-")
-    assert json.loads((tmp_path / "token.json").read_text())["refresh_token"] == "r"
+    stored = json.loads((tmp_path / "token.json").read_text())
+    assert stored["refresh_token"] != "r" and stored["refresh_token"].startswith("enc:dpapi:")
+    assert cal._load_token()["refresh_token"] == "r"
     query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(http.calls[2][1]).query))
     assert query["singleEvents"] == "true" and query["orderBy"] == "startTime"
 

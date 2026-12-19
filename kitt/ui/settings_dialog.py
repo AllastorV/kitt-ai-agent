@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
 )
 
 from kitt.config import KittConfig
-from kitt.core.gcal import CalendarError, GoogleCalendar
+from kitt.core.gcal import CalendarError, GoogleCalendar, import_client_secret
 from kitt.core.i18n import LANGUAGES, t
 from kitt.core.rules import default_rules, hard_rules, read_rules_text, save_rules_text
 from kitt.ui.range_slider import RangeSlider
@@ -583,7 +583,11 @@ class SettingsDialog(QDialog):
     def _browse_gclient(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, t("İstemci Dosyası Seç"), self._txt_gclient.text(), "JSON (*.json)")
         if path:
-            self._txt_gclient.setText(path)
+            try:
+                stored = import_client_secret(Path(path))
+                self._txt_gclient.setText(str(stored))
+            except (CalendarError, OSError, ValueError):
+                self._txt_gclient.setText(path)
             self._refresh_calendar_status()
 
     def _connect_calendar(self) -> None:
@@ -619,6 +623,12 @@ class SettingsDialog(QDialog):
             save_rules_text(self._txt_rules.toPlainText())
         raw_uid = self._txt_uid.text().strip()
         uid = int(raw_uid) if raw_uid.isdigit() else 0
+        gclient = self._txt_gclient.text().strip()
+        if gclient and Path(gclient).is_file():
+            try:
+                gclient = str(import_client_secret(Path(gclient)))
+            except (CalendarError, OSError, ValueError):
+                pass
         updated = replace(
             self._cfg,
             enabled_agents={
@@ -673,7 +683,7 @@ class SettingsDialog(QDialog):
             party_rgb_hex=self._party_hex,
             party_rgb_min_brightness=self._rng_party.values()[0],
             party_rgb_max_brightness=self._rng_party.values()[1],
-            google_client_path=self._txt_gclient.text().strip(),
+            google_client_path=gclient,
             google_calendar_id=self._txt_gcal_id.text().strip() or "primary",
         )
         self._cfg = updated
