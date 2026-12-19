@@ -460,7 +460,10 @@ async def test_pipelined_plays_a_live_feed_while_it_is_filled():
 
     task = asyncio.create_task(pipelined(feed, make, play))
     feed.push("one.")
-    await asyncio.sleep(0.01)
+    for _ in range(50):
+        if played:
+            break
+        await asyncio.sleep(0.01)
     assert played == ["ONE."]
     feed.push("  ")
     feed.push("two.")

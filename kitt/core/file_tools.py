@@ -136,7 +136,11 @@ class FileTools:
         dest = self.resolve(target)
         if not query or dest is None:
             return False, t("\"dosya ya da *.uzantı -> hedef klasör\" biçiminde söyle.")
-        sources = self.last if query.lower() in ("son", "bunlar", "last", "these") else self.find(query)
+        if query.lower() in ("son", "bunlar", "last", "these"):
+            sources = self.last
+        else:
+            direct = self.resolve(query)
+            sources = [direct] if direct is not None and direct.is_file() else self.find(query)
         sources = [p for p in sources if p.is_file() and dest not in p.parents]
         if not sources:
             return False, t("\"{q}\" için dosya bulamadım.", q=query)

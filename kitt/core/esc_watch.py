@@ -118,6 +118,8 @@ class EscWatcher:
                     self._counter.bump()
             return user32.CallNextHookEx(hook, code, wparam, lparam)
 
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
         self._proc = HOOKPROC(proc)
         module = kernel32.GetModuleHandleW(None)
 

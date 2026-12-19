@@ -189,12 +189,22 @@ class Win32Input:
             _anonymous_ = ("u",)
             _fields_ = [("type", wintypes.DWORD), ("u", _U)]
 
+        if code > 0xFFFF:
+            time.sleep(0.02)
         units = [code] if code <= 0xFFFF else [0xD800 + ((code - 0x10000) >> 10), 0xDC00 + ((code - 0x10000) & 0x3FF)]
+        events = []
         for unit in units:
-            for flags in (0x0004, 0x0004 | 0x0002):
-                event = INPUT(type=1)
-                event.ki = KEYBDINPUT(0, unit, flags, 0, 0)
-                ctypes.windll.user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(INPUT))
+            ev = INPUT(type=1)
+            ev.ki = KEYBDINPUT(0, unit, 0x0004, 0, 0)
+            events.append(ev)
+        for unit in units:
+            ev = INPUT(type=1)
+            ev.ki = KEYBDINPUT(0, unit, 0x0004 | 0x0002, 0, 0)
+            events.append(ev)
+        arr = (INPUT * len(events))(*events)
+        ctypes.windll.user32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
+        if code > 0xFFFF:
+            time.sleep(0.02)
 
 
 class ScreenControl:

@@ -139,6 +139,8 @@ async def test_assistant_badge_flow_clicks_the_numbered_item(target, tmp_path):
     number = 1 + [c.name for c in asst.badges._board.controls].index("Ayarlar")
     target.front()
     ok, msg = await asst.run_sequence([("badge_click", str(number))], user_words=True)
-    assert ok, msg
+    assert ok and "Emin misin" in msg, msg
+    target.front()
+    await asst.confirm.resolve("evet")
     assert target.saw("click Ayarlar")
     assert not asst.badges.showing

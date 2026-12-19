@@ -26,6 +26,34 @@ def persona_title(persona: str) -> str:
     return "K.A.R.R." if persona == "karr" else "K.I.T.T."
 
 
+def _exclude_window(widget: QWidget) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.user32.SetWindowDisplayAffinity(int(widget.winId()), WDA_EXCLUDEFROMCAPTURE))
+    except Exception:
+        return False
+
+
+class _ScreenOverlay(QWidget):
+    def __init__(self, owner: "ControlOverlay") -> None:
+        super().__init__(None)
+        self._owner = owner
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowTransparentForInput
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+
+    def paintEvent(self, event) -> None:
+        self._owner._paint_on(self, show_label=False)
+
+
 class ControlOverlay(QWidget):
     _sig_state = pyqtSignal(bool, str)
     _sig_stopped = pyqtSignal()
@@ -50,6 +78,7 @@ class ControlOverlay(QWidget):
         self.excluded = False
         self.step = ""
         self.framed = False
+        self._extras: list[_ScreenOverlay] = []
         self.marks: list[tuple[int, tuple[float, float, float, float]]] = []
         self.pointer: tuple[float, float] | None = None
         self._glide_from: tuple[float, float] | None = None
@@ -99,6 +128,11 @@ class ControlOverlay(QWidget):
         origin = self.geometry().topLeft()
         return QPointF(x - origin.x(), y - origin.y())
 
+    def _sync_update(self) -> None:
+        self.update()
+        for pane in self._extras:
+            pane.update()
+
     def _apply_marks(self, marks: list) -> None:
         screens = self._screens()
         self.marks = [(n, rect_to_logical(rect, screens)) for n, rect in marks]
@@ -106,7 +140,7 @@ class ControlOverlay(QWidget):
             self._reveal()
         else:
             self._maybe_hide()
-        self.update()
+        self._sync_update()
 
     def _apply_point(self, x: int, y: int) -> None:
         target = native_to_logical(x, y, self._screens())
@@ -127,13 +161,13 @@ class ControlOverlay(QWidget):
         if progress >= 1:
             self._glide_timer.stop()
             self._pointer_timer.start(POINTER_HOLD_MS)
-        self.update()
+        self._sync_update()
 
     def _drop_pointer(self) -> None:
         self.pointer = None
         self._glide_from = self._glide_to = None
         self._maybe_hide()
-        self.update()
+        self._sync_update()
 
     def _reveal(self) -> None:
         self._hide_timer.stop()
@@ -141,6 +175,9 @@ class ControlOverlay(QWidget):
             self._cover_screens()
             self.show()
             self._exclude_from_capture()
+            for pane in self._extras:
+                pane.show()
+                _exclude_window(pane)
 
     def _maybe_hide(self) -> None:
         if not self.framed and not self.marks and self.pointer is None:
@@ -150,14 +187,14 @@ class ControlOverlay(QWidget):
         if text or not self.stopped:
             self.step = text
         if self.isVisible():
-            self.update()
+            self._sync_update()
 
     def _apply_state(self, active: bool, persona: str) -> None:
         if not active:
             self.framed = False
             if not self.stopped:
                 self._maybe_hide()
-            self.update()
+            self._sync_update()
             return
         self._hide_timer.stop()
         self.persona = persona
@@ -167,57 +204,74 @@ class ControlOverlay(QWidget):
         self.show()
         self.raise_()
         self._exclude_from_capture()
-        self.update()
+        for pane in self._extras:
+            pane.show()
+            pane.raise_()
+            _exclude_window(pane)
+        self._sync_update()
 
     def _apply_stopped(self) -> None:
         if not self.isVisible():
             return
         self.stopped = True
-        self.update()
+        self._sync_update()
         self._hide_timer.start(STOPPED_MS)
 
     def hideEvent(self, event) -> None:
         self.stopped = False
         self.framed = False
+        for pane in self._extras:
+            pane.hide()
         super().hideEvent(event)
 
+    def closeEvent(self, event) -> None:
+        for pane in self._extras:
+            pane.close()
+        self._extras.clear()
+        super().closeEvent(event)
+
     def _cover_screens(self) -> None:
-        area = QRect()
-        for screen in QGuiApplication.screens():
-            area = area.united(screen.geometry())
-        self.setGeometry(area)
+        screens = QGuiApplication.screens()
+        primary = QGuiApplication.primaryScreen() or (screens[0] if screens else None)
+        if primary is not None:
+            self.setGeometry(primary.geometry())
+        others = [s for s in screens if s is not primary]
+        while len(self._extras) > len(others):
+            self._extras.pop().close()
+        while len(self._extras) < len(others):
+            self._extras.append(_ScreenOverlay(self))
+        for pane, screen in zip(self._extras, others):
+            pane.setGeometry(screen.geometry())
 
     def _exclude_from_capture(self) -> None:
-        if sys.platform != "win32":
-            return
-        try:
-            self.excluded = bool(ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), WDA_EXCLUDEFROMCAPTURE))
-        except Exception:
-            self.excluded = False
+        self.excluded = _exclude_window(self)
 
     def paintEvent(self, event) -> None:
-        painter = QPainter(self)
+        self._paint_on(self, show_label=True)
+
+    def _paint_on(self, widget: QWidget, show_label: bool) -> None:
+        painter = QPainter(widget)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         color = persona_color(self.persona)
-        origin = self.geometry().topLeft()
+        origin = widget.geometry().topLeft()
+        bounds = QRectF(0, 0, widget.width(), widget.height())
         if self.framed or self.stopped:
-            for screen in QGuiApplication.screens():
-                rect = screen.geometry().translated(-origin)
-                self._paint_frame(painter, QRectF(rect), color)
-            primary = QGuiApplication.primaryScreen()
-            if primary is not None:
-                self._paint_label(painter, QRectF(primary.geometry().translated(-origin)), color)
-        self._paint_marks(painter, color)
-        self._paint_pointer(painter, color)
+            self._paint_frame(painter, bounds, color)
+            if show_label:
+                self._paint_label(painter, bounds, color)
+        self._paint_marks(painter, color, origin)
+        self._paint_pointer(painter, color, origin)
         painter.end()
 
-    def _paint_marks(self, painter: QPainter, color: QColor) -> None:
+    def _paint_marks(self, painter: QPainter, color: QColor, origin=None) -> None:
         if not self.marks:
             return
+        if origin is None:
+            origin = self.geometry().topLeft()
         painter.setFont(self._badge_font)
         for number, rect in self.marks:
-            top_left = self._local(rect[0], rect[1])
-            bottom_right = self._local(rect[2], rect[3])
+            top_left = QPointF(rect[0] - origin.x(), rect[1] - origin.y())
+            bottom_right = QPointF(rect[2] - origin.x(), rect[3] - origin.y())
             outline = QColor(color)
             outline.setAlpha(150)
             painter.setPen(QPen(outline, 1.2))
@@ -233,10 +287,12 @@ class ControlOverlay(QWidget):
             painter.setPen(QColor(10, 11, 14))
             painter.drawText(box, int(Qt.AlignmentFlag.AlignCenter), label)
 
-    def _paint_pointer(self, painter: QPainter, color: QColor) -> None:
+    def _paint_pointer(self, painter: QPainter, color: QColor, origin=None) -> None:
         if self.pointer is None:
             return
-        center = self._local(*self.pointer)
+        if origin is None:
+            origin = self.geometry().topLeft()
+        center = QPointF(self.pointer[0] - origin.x(), self.pointer[1] - origin.y())
         halo = QColor(color)
         halo.setAlpha(60)
         painter.setPen(Qt.PenStyle.NoPen)

@@ -512,13 +512,16 @@ class KittApplication:
             self._hud.show("result", msg)
 
     async def _run_system_action(self, action: str, arg: str) -> tuple[bool, str]:
-        if self.assistant.handles(action):
-            return await self.assistant.run(action, arg)
+        assistant = getattr(self, "assistant", None)
+        if assistant is not None and assistant.handles(action):
+            return await assistant.run(action, arg)
         if action == "open_app":
             ok, detail = await asyncio.to_thread(self.system.run, action, arg)
             if ok:
                 return ok, detail
-            found, more = await self.assistant.open_app(arg)
+            if assistant is None:
+                return False, detail
+            found, more = await assistant.open_app(arg)
             return (True, "") if found else (False, more)
         if action in CALENDAR_ACTIONS:
             if self._hud is not None and action != "calendar_connect":

@@ -68,7 +68,9 @@ def _variants(phrase: str) -> list[str]:
     out = [base]
     for tail in _CASE_TAILS:
         if base.endswith(tail) and len(base) - len(tail) >= 2:
-            out.append(base[: -len(tail)])
+            trimmed = base[: -len(tail)].strip()
+            if trimmed and trimmed not in out:
+                out.append(trimmed)
     return out
 
 
