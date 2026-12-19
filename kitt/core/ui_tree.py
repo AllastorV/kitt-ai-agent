@@ -123,22 +123,31 @@ class ComWorker:
         jobs: queue.Queue = queue.Queue()
 
         def loop() -> None:
+            inited = False
             if self._init is not None:
                 try:
                     self._init()
+                    inited = True
                 except Exception:
                     pass
-            while True:
-                item = jobs.get()
-                if item is None:
-                    return
-                fn, fut = item
-                if not fut.set_running_or_notify_cancel():
-                    continue
-                try:
-                    fut.set_result(fn())
-                except BaseException as exc:
-                    fut.set_exception(exc)
+            try:
+                while True:
+                    item = jobs.get()
+                    if item is None:
+                        return
+                    fn, fut = item
+                    if not fut.set_running_or_notify_cancel():
+                        continue
+                    try:
+                        fut.set_result(fn())
+                    except BaseException as exc:
+                        fut.set_exception(exc)
+            finally:
+                if inited and os.name == "nt":
+                    try:
+                        ctypes.windll.ole32.CoUninitialize()
+                    except Exception:
+                        pass
 
         threading.Thread(target=loop, name=self._name, daemon=True).start()
         return jobs
@@ -168,19 +177,22 @@ class ComWorker:
 
 class UiaTree:
     def __init__(self) -> None:
-        self._uia = None
-        self._mod = None
+        self._tls = threading.local()
 
     def _client(self):
-        if self._uia is None:
+        uia = getattr(self._tls, "uia", None)
+        mod = getattr(self._tls, "mod", None)
+        if uia is None:
             import comtypes.client
 
             comtypes.client.GetModule("UIAutomationCore.dll")
-            from comtypes.gen import UIAutomationClient as uia
+            from comtypes.gen import UIAutomationClient as gen_mod
 
-            self._mod = uia
-            self._uia = comtypes.client.CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)
-        return self._uia, self._mod
+            mod = gen_mod
+            uia = comtypes.client.CreateObject(gen_mod.CUIAutomation, interface=gen_mod.IUIAutomation)
+            self._tls.uia = uia
+            self._tls.mod = mod
+        return uia, mod
 
     def window(self) -> int:
         user32 = ctypes.windll.user32

@@ -17,6 +17,7 @@ BORDER = 4
 LINGER_MS = 600
 STOPPED_MS = 1200
 LABEL_HOLD_MS = 3500
+BADGE_HOLD_MS = 20000
 
 
 def persona_color(persona: str) -> QColor:
@@ -97,6 +98,9 @@ class ControlOverlay(QWidget):
         self._label_timer = QTimer(self)
         self._label_timer.setSingleShot(True)
         self._label_timer.timeout.connect(self._drop_label)
+        self._marks_timer = QTimer(self)
+        self._marks_timer.setSingleShot(True)
+        self._marks_timer.timeout.connect(self._drop_marks)
         self._title_font = QFont("Segoe UI Semibold", 11)
         self._hint_font = QFont("Segoe UI", 10)
         self._step_font = QFont("Segoe UI", 10)
@@ -148,8 +152,15 @@ class ControlOverlay(QWidget):
         self.marks = [(n, rect_to_logical(rect, screens)) for n, rect in marks]
         if self.marks:
             self._reveal()
+            self._marks_timer.start(BADGE_HOLD_MS)
         else:
+            self._marks_timer.stop()
             self._maybe_hide()
+        self._sync_update()
+
+    def _drop_marks(self) -> None:
+        self.marks = []
+        self._maybe_hide()
         self._sync_update()
 
     def _apply_point(self, x: int, y: int) -> None:
@@ -196,6 +207,7 @@ class ControlOverlay(QWidget):
 
     def _reveal(self) -> None:
         self._hide_timer.stop()
+        self.stopped = False
         if not self.isVisible():
             self._cover_screens()
             self.show()

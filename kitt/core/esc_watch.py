@@ -101,11 +101,15 @@ class EscWatcher:
                 info = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                 message, vk, flags = int(wparam), int(info.vkCode), int(info.flags)
                 if is_stop_key(message, vk, flags):
+                    consumed = True
                     try:
-                        self._on_escape()
+                        res = self._on_escape()
+                        if res is False:
+                            consumed = False
                     except Exception:
                         pass
-                    return 1
+                    if consumed:
+                        return 1
                 if self._on_confirm is not None and is_confirm_key(
                     message, vk, flags, bool(user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
                 ):

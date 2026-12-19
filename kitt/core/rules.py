@@ -71,6 +71,8 @@ _SECRET_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"\b(ya29\.[0-9A-Za-z_\-]{20,}|1//[0-9A-Za-z_\-]{30,})\b"),
     re.compile(r"\b(xox[baprs]-[A-Za-z0-9\-]{10,})\b"),
     re.compile(r"\b(\d{8,10}:[A-Za-z0-9_\-]{35})\b"),
+    re.compile(r"https://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_\-]+"),
+    re.compile(r"\b(ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_api_[A-Za-z0-9]{20,})\b"),
     re.compile(r"\b(eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})\b"),
     re.compile(r"(?i)\b(bearer\s+)([A-Za-z0-9._\-]{20,})"),
     re.compile(

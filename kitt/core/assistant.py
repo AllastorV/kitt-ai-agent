@@ -139,9 +139,13 @@ class AssistantActions:
         if action == "badge_click":
             return await self._badge_gate(arg)
         if action in self.tools:
-            summary = await asyncio.to_thread(self.tools[action].describe, action, arg)
-            if summary and judge(UNKNOWN, self.level(), self._words).ask:
-                return summary, False
+            tool = self.tools[action]
+            summary = await asyncio.to_thread(tool.describe, action, arg)
+            if summary:
+                if action in getattr(tool, "always_confirm", ()):
+                    return summary, False
+                if judge(UNKNOWN, self.level(), self._words).ask:
+                    return summary, False
             return "", False
         if action == "ui_click":
             control = await self.ui.find(arg) if self.ui.available else None
@@ -163,7 +167,7 @@ class AssistantActions:
             try:
                 state = await asyncio.to_thread(self.home.find, arg)
             except Exception:
-                return ""
+                return "", False
             if state is not None and self.home.is_sensitive(state):
                 verb = {"ha_on": t("açmak"), "ha_off": t("kapatmak"), "ha_toggle": t("değiştirmek")}[action]
                 return t("{name} cihazını {verb}", name=self.home.label(state), verb=verb), False

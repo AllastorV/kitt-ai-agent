@@ -150,7 +150,7 @@ def parse_combo(arg: str) -> list[int]:
     for key in keys:
         if key in _VK:
             codes.append(_VK[key])
-        elif len(key) == 1 and key.isalnum():
+        elif len(key) == 1 and key.isascii() and key.isalnum():
             codes.append(ord(key.upper()))
         else:
             raise ValueError(key)
@@ -292,6 +292,8 @@ class Win32Input:
         kernel32 = ctypes.windll.kernel32
         kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
         kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.restype = ctypes.c_void_p
         kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
         kernel32.GlobalLock.restype = ctypes.c_void_p
         kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
@@ -309,12 +311,16 @@ class Win32Input:
                 return False
             ptr = kernel32.GlobalLock(handle)
             if not ptr:
+                kernel32.GlobalFree(handle)
                 return False
             try:
                 ctypes.memmove(ptr, data, len(data))
             finally:
                 kernel32.GlobalUnlock(handle)
-            return bool(user32.SetClipboardData(13, handle))
+            if not user32.SetClipboardData(13, handle):
+                kernel32.GlobalFree(handle)
+                return False
+            return True
         finally:
             user32.CloseClipboard()
 

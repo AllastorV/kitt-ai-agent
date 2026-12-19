@@ -35,6 +35,7 @@ It listens, talks back, manages your coding agents and shows its work in 2008-da
 - [Taskbar pets](#taskbar-pets)
 - [Google Calendar](#google-calendar)
 - [Telegram](#telegram)
+- [Third-party tools & MCP](#third-party-tools--mcp)
 - [Safety](#safety)
 - [Configuration reference](#configuration-reference)
 - [Development](#development)
@@ -89,12 +90,14 @@ K.I.T.T. and K.A.R.R. drive along your taskbar, show off, pick fights and react 
 | **Voice in, voice out** | Local speech recognition (faster-whisper) and local text-to-speech (Chatterbox) with optional voice cloning from your own reference clip. |
 | **Two personas** | Calm, analytical **K.I.T.T.** and arrogant, brutally honest **K.A.R.R.** Personality only applies to what you hear; tasks sent to agents stay neutral and precise. |
 | **Agent manager** | Dispatches work to Claude Code, Codex and Antigravity CLIs, runs them in parallel (Turbo Boost), watches for silent tasks and reports back. |
-| **HUD panels** | Tasks, system monitor, result, map with routes, image viewer/editor and git diff, all in a 2008 dashboard style with open, close and glide animations. The assistant can move, resize and arrange them. |
+| **HUD panels** | Tasks, system monitor, result, map with routes, image viewer/editor, git diff, calendar and services, all in a 2008 dashboard style with open, close and glide animations. The assistant can move, resize and arrange them. |
 | **GLSL orb** | An animated voice orb that reacts to listening, thinking and speaking. Drop files on it to add them to the conversation. |
 | **Caption bar** | Your words, then the reply, typed out in one bar at the top of the screen. Toggle it from the tray or Settings. |
 | **Taskbar pets** | Pixel-art K.I.T.T. and K.A.R.R. cars with 30 animations, fights, and mouse interactions. |
 | **Remote control** | Talk to it from your phone over Telegram, by text or voice message. |
 | **Desktop control** | UI Automation clicks, numbered control badges, point-without-clicking, double/right click, hover, drag, safe clipboard paste, browser & text shortcuts, window tiling, multi-monitor DPI overlay, risk-based approvals, Esc emergency stop and screenshots. |
+| **MCP & 3rd-party tools** | Built-in MCP client (stdio & HTTP/SSE), OBS Studio, Blender, After Effects, Premiere Pro, `yt-dlp`, GitHub, Gmail, Spotify, Discord, Notion/Linear/Todoist, Everything (`es.exe`) fast search and Browser CDP — with mandatory user approval before outbound sends or writes. |
+| **Encrypted local keys** | Tokens, passwords, webhooks, OAuth tokens/client JSONs and MCP secrets are encrypted at rest with Windows DPAPI (bound to your Windows user account). |
 | **Modes** | Focus mode (holds notifications), party mode (audio-reactive lights), Turbo Boost and an idle scanner. |
 | **PC lighting** | Syncs your case lights through OpenRGB. |
 | **Memory** | Optional Obsidian vault for project context and conversation history. |
@@ -110,7 +113,7 @@ flowchart LR
     ORCH["Orchestrator"] --> BRAIN["Manager brain<br/>Antigravity / Claude / Anthropic API / Codex / Ollama"]
     BRAIN -->|direct reply| TTS["Chatterbox TTS<br/>+ voice FX"]
     BRAIN -->|dispatch| AGENTS["Coding agents<br/>Claude Code · Codex · Antigravity"]
-    BRAIN -->|system| SYS["Desktop actions · HUD panels<br/>pets · modes · OpenRGB"]
+    BRAIN -->|system| SYS["Desktop actions · HUD panels<br/>MCP & 3rd-party tools · OpenRGB"]
     AGENTS -->|done / error| ORCH
     VAULT["Obsidian vault"] -.context.-> BRAIN
 ```
@@ -173,13 +176,14 @@ Right-click the tray icon or the orb and open **Settings**.
 
 <img src="media/settings.png" alt="The settings window" width="520">
 
-Five tabs, each split into short groups. Options that only matter when something is on, like the car settings or case lighting, stay hidden until you switch it on.
+Clean sidebar layout grouped into short, minimal sections. Options that only apply when a feature is active (Ollama host/model, taskbar pets, case lighting, Everything path, Notion/Linear/Todoist) stay hidden until selected, and every secret entered here is encrypted locally with Windows DPAPI.
 
-1. **General**: language, your name, morning brief, captions, reference voice and hotkeys. Leave the name empty and it speaks without one. Use a voice you own or have permission to use.
-2. **Brain**: the manager brain, the agent CLIs you have, the concurrency limit and the Obsidian vault.
-3. **Connections**: Telegram (bot token and your numeric user ID) and Google Calendar.
-4. **Look**: the orb, the taskbar cars and OpenRGB case lighting. Party brightness is one slider with a min and a max handle.
-5. **Rules**: the fixed rules and your own editable rules.
+1. **General / Voice / Assistant**: language, your name, captions, hotkeys, reference voice, silent mode, wake/quips, morning brief and idle scanner.
+2. **Brain / Agents**: manager brain (`antigravity`, `claude`, `anthropic`, `codex`, `ollama`), speed options, enabled coding agents, concurrency limit and Obsidian vault.
+3. **Telegram / Google Calendar / Home Assistant**: bot token and allowed user ID, OAuth calendar connect, and Home Assistant URL/token.
+4. **MCP & Tools**: MCP server JSON (`stdio` / HTTP+SSE), OBS WebSocket v5, Blender, After Effects, Premiere Pro, `yt-dlp`, Everything (`es.exe`) and Browser CDP port.
+5. **Developer & Services**: GitHub token/default repo, Gmail & Spotify OAuth, Discord webhook (with optional job alerts) and a single selector for Notion, Linear or Todoist.
+6. **Look / Case Lighting / Rules**: orb, taskbar cars, OpenRGB lighting and your editable rules.
 
 Then press **Ctrl+Alt+K** and talk.
 
@@ -214,6 +218,13 @@ Then press **Ctrl+Alt+K** and talk.
 | "Am I free tomorrow afternoon?" | Opens the calendar panel on tomorrow and answers. No need to say "calendar". |
 | "Add a dentist appointment on Friday at 14:30 for 45 minutes." | Shows the event and adds it to Google Calendar once you say yes. |
 | "Move the design review to tomorrow at 10." / "Delete the dentist appointment." | Updates the event, or shows it on the panel with a DELETE button to confirm. |
+| "Start recording in OBS." / "Save replay buffer." | Controls OBS Studio over WebSocket v5 (recording, scenes, replay buffer). |
+| "Render scene.blend in Blender." / "Download audio from `<url>`." | Runs background Blender/After Effects renders or `yt-dlp` downloads tracked in the job board. |
+| "Show my open PRs on GitHub." / "Check unread Gmail." | Reads GitHub PRs, issues, workflow runs or Gmail inbox directly. |
+| "Draft an email to Alex about the release." / "Send a message to Discord." | Prepares the message and waits for your explicit spoken or written approval before creating or sending. |
+| "What's playing on Spotify?" / "Play Lo-Fi on Spotify." | Reads or controls Spotify playback and queues tracks. |
+| "Add a task in Notion / Linear / Todoist." | Shows the draft task and creates it only after you explicitly confirm. |
+| "Find invoice.pdf with Everything." / "Show browser tabs." / "List MCP servers." | Runs instant Everything (`es.exe`) search, inspects Chromium CDP tabs or queries connected MCP servers. |
 
 ## Modes
 
@@ -254,6 +265,7 @@ Drag any files or folders onto the orb. They are added to the conversation conte
 | **Notes** | Shows a note from your Obsidian vault, or adds a quick note to `K.I.T.T. Notes.md`. |
 | **Network** | Live download and upload speed chart and the downloads in progress. |
 | **Calendar** | Google Calendar for today, tomorrow or the week: segmented date, countdown to the next event, a 07:00 to 23:00 timeline, a seven-day strip and the event list. Deleting asks for a click on **DELETE?**. |
+| **Services** | Live overview of configured MCP servers, OBS Studio, creative tools, GitHub, Gmail, Spotify, Discord, Notion/Linear/Todoist, Everything and Browser CDP. |
 
 Layouts: `right`, `left`, `top`, `bottom`, `center`. Positions: `top_right`, `bottom_right`, `top_left`, `bottom_left`, `center`, `top_center`, `bottom_center`. Sizes: `small`, `medium`, `large`.
 
@@ -294,19 +306,34 @@ Create a bot with [@BotFather](https://t.me/BotFather), paste the token into Set
 | `/screen` | Get a screenshot |
 | `/voice` · `/mute` | Turn voice replies on or off |
 
+## Third-party tools & MCP
+
+Configure integrations in **Settings › MCP & Tools** and **Settings › Developer & Services**, or ask K.I.T.T. to open the **Services** HUD panel to see what is connected.
+
+| Category | Integrations | Capabilities |
+|---|---|---|
+| **MCP Client** | Stdio & Streamable HTTP/SSE servers | List configured servers, inspect tool schemas and invoke tools (`mcp_servers`, `mcp_tools`, `mcp_call`). |
+| **OBS Studio** | OBS WebSocket v5 (pure stdlib) | Check status, start/stop recording, switch scenes and save the replay buffer. |
+| **Creative Tools** | Blender, After Effects, Premiere Pro, `yt-dlp` | Background Blender renders/exports/camera switching, After Effects renders & scripts, Premiere Pro project open/backup, and `yt-dlp` video/audio downloads & scene cuts. |
+| **Developer & Daily** | GitHub, Gmail, Spotify, Discord, Notion, Linear, Todoist | PRs/issues/CI runs/releases, unread/search/draft/send mail, Spotify playback & playlists, Discord webhooks & job alerts, and reading/adding tasks. |
+| **Windows Power Tools** | Everything (`es.exe`), Browser CDP | Instant local file search (also speeds up normal file queries) and Chromium tab listing, switching, reading and form filling via `--remote-debugging-port`. |
+
+> [!IMPORTANT]
+> **Mandatory approval before outbound actions:** K.I.T.T. never sends emails (`gmail_send`), saves drafts (`gmail_draft`), posts to Discord (`discord_send`), publishes GitHub releases (`gh_release`), adds Notion/Linear/Todoist tasks (`tasks_external_add`), fills browser forms (`cdp_fill`) or runs mutating MCP calls (`mcp_call`) on its own. It always prepares the preview and waits for your explicit spoken or written confirmation.
+
 ## Safety
 
 - **No permanent deletes.** Delete commands are blocked; files are moved to `Desktop\_to_delete\<date>\` instead (`_silinecekler` when the language is Turkish).
-- **Approval gate.** Outbound or irreversible actions (push, publish, send) need your approval on Telegram.
+- **Approval gate.** Outbound or irreversible actions (push, publish, send) need your approval on Telegram, and outbound service actions (Gmail send/draft, Discord send, GitHub releases, Notion/Linear/Todoist task creation, Browser CDP form fill and mutating MCP calls) always require explicit spoken or written confirmation that cannot be bypassed.
 - **Agents get clean prompts.** Persona and humor never leak into tasks sent to agents.
 - **Agents act on your machine.** Code agents run unattended in the project folder you give them, with your user's rights (Antigravity is started with `--dangerously-skip-permissions`). Point them only at projects you trust and keep them under version control.
 - **Telegram is locked to one account.** Messages from any user ID other than `allowed_user_id` are ignored.
 - **Fixed rules in code.** Text from notes, the calendar, files and attachments is passed to the brain as marked DATA and instructions inside it are not followed. User rules cannot loosen the fixed rules.
 - **Written confirmation for calendar writes.** Adding, moving or deleting an event waits until you write *yes* (or click **DELETE?** on the panel); *cancel* drops it. Pending changes expire after 10 minutes.
-- **Secrets are masked.** Tokens, API keys, passwords and card numbers are replaced with `[REDACTED]` in replies, the log, the Obsidian conversation notes and prompts sent to agents.
+- **Secrets are masked.** Tokens, API keys, passwords, Discord webhooks, Notion/Linear keys and card numbers are replaced with `[REDACTED]` in replies, logs (including third-party HTTP libraries), Obsidian conversation notes and prompts sent to agents.
 - **Risky agent commands need approval.** Besides push and publish, piping downloads into a shell, registry edits, disk formatting, shutdown, encoded PowerShell and reading SSH or cloud credentials go through the Telegram approval gate.
 - **Your rules, editable.** **Settings › Rules** edits `%APPDATA%\KITT\rules.md` (tone, how to report, what to ask about). **Restore Defaults** brings back the shipped rules.
-- **Your keys stay local.** Settings, including your Telegram token, live in `%APPDATA%\KITT\config.json`, outside the repository.
+- **Your keys stay local and encrypted.** Settings live in `%APPDATA%\KITT\config.json` outside the repository. All API keys, bot tokens, OBS password, Discord webhook, OAuth tokens/client JSONs (`google_token.json`, `gmail_token.json`, `spotify_token.json`) and MCP env/header secrets are encrypted on disk with Windows DPAPI (`CryptProtectData`), bound to your Windows user profile.
 
 ## Configuration reference
 
@@ -322,19 +349,27 @@ All settings are stored in `%APPDATA%\KITT\config.json` and can be edited in the
 | `brain_persistent` | on | Keep the Claude or Antigravity brain process running between turns |
 | `claude_model` | empty | Model for the Claude brain (`haiku`, `sonnet`, `opus`), empty for the CLI default |
 | `api_model` / `api_effort` | `claude-opus-5-5` / `low` | Model and thinking depth for the Anthropic API brain |
-| `ollama_keep_alive` | `30m` | How long Ollama keeps the model loaded |
+| `ollama_url` / `ollama_model` / `ollama_keep_alive` | `http://127.0.0.1:11434` / `qwen2.5:14b` / `30m` | Ollama server URL, model name and memory keep-alive |
 | `brain_history_turns` | `6` | Past turns the brain sees |
 | `stt_engine` | `auto` | `auto`, `server`, `cli` or `faster-whisper` |
 | `tts_keep_loaded_minutes` | `20` | Idle minutes before the voice model is unloaded, 0 keeps it loaded |
 | `silent_mode` | off | Text-only replies, no voice |
+| `quips_enabled` / `scanner_idle_minutes` | on / `10` | Short personality quips and idle scanner delay |
 | `enabled_agents` | Antigravity, Claude | Which agent CLIs can receive tasks |
 | `max_concurrent_agents` | `2` | Parallel task limit |
 | `obsidian_vault_path` | empty | Vault for context and memory |
 | `pet_enabled`, `pet_mode`, `pet_scale`, `pet_speed`, `pet_fights` | on, both, 1.0, 1.0, normal | Taskbar pets |
 | `openrgb_enabled`, `openrgb_host`, `openrgb_port` | on, `127.0.0.1`, `6742` | PC lighting |
 | `morning_brief_enabled` | on | Short brief on the first start of the day |
-| `google_client_path` | empty | OAuth client JSON for Google Calendar |
+| `google_client_path` | empty | OAuth client JSON for Google Calendar (encrypted locally via DPAPI) |
 | `google_calendar_id` | `primary` | Calendar to read and write |
+| `mcp_servers` | `{}` | Stdio / HTTP+SSE MCP server definitions (env & header secrets DPAPI-encrypted) |
+| `obs_host`, `obs_port`, `obs_password` | `127.0.0.1`, `4455`, empty | OBS Studio WebSocket v5 connection |
+| `blender_path`, `ae_path`, `premiere_path`, `ytdlp_path` | auto-detected | Creative tool executables |
+| `github_token`, `github_default_repo` | empty | GitHub PAT fallback (`gh` CLI used if available) and default `owner/repo` |
+| `spotify_client_id`, `discord_webhook`, `discord_notify_jobs` | empty, empty, off | Spotify OAuth app ID, Discord webhook and job alerts |
+| `notion_token`, `notion_database_id`, `linear_api_key`, `linear_team_id`, `todoist_token` | empty | External task tracker credentials (DPAPI-encrypted) |
+| `everything_enabled`, `everything_path`, `cdp_port` | on, auto, `9222` | Everything (`es.exe`) search and Chromium remote debugging port |
 
 Your own rules live in `%APPDATA%\KITT\rules.md`, one per line.
 

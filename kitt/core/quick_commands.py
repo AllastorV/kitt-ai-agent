@@ -97,8 +97,25 @@ _PUSH = r"bas(?:ar|in|iver|abilir)?"
 _MORE = re.compile(r"^(?:biraz daha|bir tik daha|daha|devam|a bit more|a little more|more|scroll (?:a )?(?:bit|little) more|keep going)$")
 _SHOW = re.compile(r"^(?:numaralari|numaralar|numara) goster\w*$|^show (?:the )?numbers$")
 _GRID = re.compile(r"^(?:tum |butun )?pencereleri (?:esit )?(?:diz|izgara yap|yerlestir|bol)\w*$|^(?:tile|arrange) (?:all )?(?:the )?windows$")
-_JOBS = re.compile(r"^(?:arka ?planda )?(?:neler|ne) (?:calisiyor|suruyor)$|^(?:is|isler)(?:in)? durumu$|^what(?:'s| is) running$")
+_JOBS = re.compile(r"^(?:arka ?planda )?(?:neler|ne) (?:calisiyor|suruyor)$|^(?:is|isler)(?:in)? durumu$|^what(?: s| is) running$")
 _HIDE = re.compile(r"^numara(?:lari|lar)? (?:gizle|kapat|kaldir)\w*$|^hide (?:the )?numbers$")
+_TOOL_FIXED: tuple[tuple[re.Pattern[str], str, str], ...] = tuple(
+    (re.compile(pattern), action, arg)
+    for pattern, action, arg in (
+        (r"^obs kaydi(?:ni)? baslat\w*$|^start obs recording$", "obs_record_start", ""),
+        (r"^obs kaydi(?:ni)? durdur\w*$|^stop obs recording$", "obs_record_stop", ""),
+        (r"^obs (?:son anlari|tekrari|klip) kaydet\w*$|^save obs replay$", "obs_replay_save", ""),
+        (r"^obs durumu\w*$|^obs status$", "obs_status", ""),
+        (r"^acik pr ?lar\w*$|^open prs?$|^list pull requests$", "gh_prs", ""),
+        (r"^acik issue ?lar\w*$|^open issues?$", "gh_issues", ""),
+        (r"^(?:github )?ci durumu\w*$|^github actions status$", "gh_runs", ""),
+        (r"^okunmamis (?:mail|e ?posta)l[ae]r\w*$|^unread (?:emails?|mails?)$", "gmail_unread", ""),
+        (r"^spotify(?: ?da)? ne caliyor$|^what(?: s| is) playing on spotify$", "spotify_now", ""),
+        (r"^mcp sunuculari\w*$|^list mcp servers$", "mcp_servers", ""),
+        (r"^tarayici sekmeleri\w*$|^list browser tabs$", "cdp_tabs", ""),
+        (r"^harici gorevler\w*$|^list external tasks$", "tasks_external_list", ""),
+    )
+)
 _PICK = (
     re.compile(rf"^(\w+?) ?(?:numara\w* )?(?:ya |ye |a |e )?(?:{_CLICK}|{_PUSH})$"),
     re.compile(r"^click (?:on )?(?:number )?(\w+)$"),
@@ -212,6 +229,9 @@ class QuickCommands:
             return QuickMatch([("window_grid", "")])
         if _JOBS.match(phrase):
             return QuickMatch([("jobs_list", "")])
+        for pattern, action, arg in _TOOL_FIXED:
+            if pattern.match(phrase):
+                return QuickMatch([(action, arg)])
         if _HIDE.match(phrase):
             return QuickMatch([("badges_hide", "")])
         for pattern in _PICK:

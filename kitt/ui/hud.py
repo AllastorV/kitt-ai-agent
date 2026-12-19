@@ -15,18 +15,19 @@ from PyQt6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainte
 from PyQt6.QtWidgets import QPlainTextEdit, QWidget
 
 from kitt.ui.hud_calendar import CalendarView
+from kitt.ui.hud_integrations import IntegrationsView
 from kitt.ui.hud_more import FilesView, MediaView, NetView, NoteView, TerminalView, TimerView, WeatherView
 from kitt.ui.hud_tools import DiffView, ImageView, MapView
 from kitt.core.i18n import language, t
 
-KINDS = ("tasks", "system", "result", "map", "image", "diff", "terminal", "media", "timer", "weather", "files", "note", "network", "calendar")
+KINDS = ("tasks", "system", "result", "map", "image", "diff", "terminal", "media", "timer", "weather", "files", "note", "network", "calendar", "integrations")
 TITLES = {"tasks": "GÖREVLER", "system": "SİSTEM", "result": "SONUÇ", "map": "HARİTA", "image": "GÖRÜNTÜ", "diff": "KOD FARKI",
     "terminal": "AJAN TERMİNALİ", "media": "MEDYA", "timer": "ZAMANLAYICI", "weather": "HAVA DURUMU",
-    "files": "DOSYALAR", "note": "NOTLAR", "network": "AĞ", "calendar": "TAKVİM"}
+    "files": "DOSYALAR", "note": "NOTLAR", "network": "AĞ", "calendar": "TAKVİM", "integrations": "SERVİSLER"}
 TOOLS = {
     "map": MapView, "image": ImageView, "diff": DiffView, "terminal": TerminalView, "media": MediaView,
     "timer": TimerView, "weather": WeatherView, "files": FilesView, "note": NoteView, "network": NetView,
-    "calendar": CalendarView,
+    "calendar": CalendarView, "integrations": IntegrationsView,
 }
 STATUS_TEXT = {"queued": "SIRADA", "running": "ÇALIŞIYOR", "done": "TAMAM", "error": "HATA", "cancelled": "İPTAL"}
 KITT_ACCENT = QColor(255, 38, 38)
@@ -42,7 +43,9 @@ ALIASES = {"gorevler": "tasks", "gorev": "tasks", "sistem": "system", "sonuc": "
     "terminal": "terminal", "ajan": "terminal", "medya": "media", "muzik": "media", "music": "media", "zamanlayici": "timer",
     "sayac": "timer", "hava": "weather", "dosyalar": "files", "dosya": "files", "notlar": "note", "not": "note",
     "notes": "note", "ag": "network", "net": "network", "indirmeler": "network", "downloads": "network",
-    "takvim": "calendar", "ajanda": "calendar", "calendar": "calendar", "agenda": "calendar", "randevular": "calendar"}
+    "takvim": "calendar", "ajanda": "calendar", "calendar": "calendar", "agenda": "calendar", "randevular": "calendar",
+    "servisler": "integrations", "services": "integrations", "entegrasyonlar": "integrations",
+    "integrations": "integrations", "github": "integrations", "gmail": "integrations", "mail": "integrations"}
 GAP = 16
 MARGIN = 24
 
@@ -639,6 +642,8 @@ class HudManager(QObject):
             tool.on_delete = self.on_calendar_delete
             if arg:
                 tool.load(arg)
+        if kind == "integrations" and arg:
+            tool.load(arg)
         if kind == "files" and arg:
             tool.search(arg)
         if kind == "note":
@@ -660,6 +665,8 @@ class HudManager(QObject):
                 panel.tool.load(repo)
             else:
                 panel.tool._note(t("PROJE YOK"))
+        panel._closing = None
+        panel.setWindowOpacity(1.0)
         panel.show()
         panel.raise_()
 

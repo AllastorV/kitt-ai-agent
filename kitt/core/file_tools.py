@@ -50,10 +50,12 @@ class FileTools:
         home: Path | None = None,
         copy: Callable[[Path, Path], object] = shutil.copy2,
         move: Callable[[Path, Path], object] = shutil.move,
+        fast_find: Callable[[str, Path], list[Path] | None] | None = None,
     ) -> None:
         self.home = (home or Path.home()).resolve()
         self._copy = copy
         self._move = move
+        self._fast_find = fast_find
         self.last: list[Path] = []
 
     @property
@@ -86,11 +88,15 @@ class FileTools:
             return None
         return path
 
-    def find(self, query: str, root: Path | None = None) -> list[Path]:
+    def find(self, query: str, root: Path | None = None, use_fast: bool = True) -> list[Path]:
         pattern = pattern_of(query)
         if not pattern:
             return []
         start = root or self.home
+        if use_fast and self._fast_find is not None:
+            fast = self._fast_find(query, start)
+            if fast is not None:
+                return fast
         found: list[Path] = []
         visits = 0
         base_depth = len(start.parts)
@@ -163,5 +169,9 @@ class FileTools:
         if action != "files_move":
             return ""
         query, target = split_pair(arg)
-        count = len(self.last) if query.lower() in ("son", "bunlar", "last", "these") else len(self.find(query))
+        if query.lower() in ("son", "bunlar", "last", "these"):
+            count = len(self.last)
+        else:
+            direct = self.resolve(query)
+            count = 1 if direct is not None and direct.is_file() else len(self.find(query))
         return t("{n} dosyayı {folder} klasörüne taşımak", n=count, folder=target or "?")

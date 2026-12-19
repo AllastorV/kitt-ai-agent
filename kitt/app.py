@@ -38,9 +38,14 @@ from kitt.core.ui_tree import UiReader, default_tree
 from kitt.core.verify import ClickCheck
 from kitt.core.app_api import PhotoshopTool, ResolveTool
 from kitt.core.browser import BrowserTool
+from kitt.core.creative_tools import AdobeTool, BlenderTool, YtDlpTool
+from kitt.core.dev_tools import DiscordTool, ExternalTasksTool, GitHubTool, GmailTool, SpotifyTool
 from kitt.core.file_tools import FileTools
 from kitt.core.jobs import JobBoard
+from kitt.core.mcp_client import McpTool
 from kitt.core.media import MediaFinder, MediaTool
+from kitt.core.obs import ObsTool
+from kitt.core.windows_tools import BrowserCdpTool, EverythingSearch, EverythingTool
 from kitt.core.task_inbox import TaskInbox
 from kitt.core.step_labels import step_label
 from kitt.core.screen_control import ScreenControl, Win32Input
@@ -97,6 +102,7 @@ def _setup_logging() -> None:
     libs = logging.FileHandler(log_path, encoding="utf-8")
     libs.setLevel(logging.WARNING)
     libs.setFormatter(handler.formatter)
+    libs.addFilter(RedactingFilter())
     libs.addFilter(lambda record: not record.name.startswith("kitt"))
     logging.getLogger().addHandler(libs)
     for stream in (sys.stdout, sys.stderr):
@@ -168,7 +174,7 @@ class KittApplication:
         self.control.on_cancel(self._on_control_cancel)
         self.control.on_step(self._on_control_step)
         self._keys = KeyCounter()
-        self._esc = EscWatcher(self.control.cancel, on_confirm=self._confirm_key, counter=self._keys)
+        self._esc = EscWatcher(self._on_escape_key, on_confirm=self._confirm_key, counter=self._keys)
         self._overlay: ControlOverlay | None = None
         self.screen_control = ScreenControl(
             self._ask_screen_consent,
@@ -181,7 +187,24 @@ class KittApplication:
         )
         self.inbox = TaskInbox(on_stop=self.control.cancel)
         self.jobs = JobBoard(on_done=self._notify)
-        self.files = FileTools()
+        self.everything = EverythingSearch(lambda: self.cfg.everything_enabled, lambda: self.cfg.everything_path)
+        self.files = FileTools(fast_find=self.everything.search)
+        self.mcp = McpTool(lambda: self.cfg.mcp_servers)
+        self.obs = ObsTool(lambda: (self.cfg.obs_host, self.cfg.obs_port, self.cfg.obs_password))
+        self.github = GitHubTool(lambda: (self.cfg.github_repo, self.cfg.github_token))
+        self.gmail = GmailTool(lambda: self.cfg.google_client_path)
+        self.spotify = SpotifyTool(lambda: (self.cfg.spotify_client_id, self.cfg.spotify_client_secret))
+        self.discord = DiscordTool(lambda: self.cfg.discord_webhook)
+        self.ext_tasks = ExternalTasksTool(
+            lambda: {
+                "notion_token": self.cfg.notion_token,
+                "notion_database_id": self.cfg.notion_database_id,
+                "linear_api_key": self.cfg.linear_api_key,
+                "linear_team_id": self.cfg.linear_team_id,
+                "todoist_token": self.cfg.todoist_token,
+            }
+        )
+        self.cdp = BrowserCdpTool(lambda: self.cfg.cdp_port)
         self.assistant = AssistantActions(
             windows=WindowControl(),
             settings=PcSettings(),
@@ -205,6 +228,18 @@ class KittApplication:
                 ResolveTool(self.files, self.jobs, segments=self.stt.segments),
                 PhotoshopTool(self.files, self.jobs),
                 MediaTool(self.files, self.jobs, MediaFinder(lambda path, q: self._look_at(Path(path), q)), self.stt.segments),
+                self.mcp,
+                self.obs,
+                BlenderTool(self.files, self.jobs, lambda: self.cfg.blender_path),
+                AdobeTool(self.files, self.jobs, lambda: self.cfg.aerender_path, lambda: self.cfg.premiere_path),
+                YtDlpTool(self.files, self.jobs),
+                self.github,
+                self.gmail,
+                self.spotify,
+                self.discord,
+                self.ext_tasks,
+                EverythingTool(self.files, self.everything),
+                self.cdp,
             ],
         )
         self.assistant.runner = self._run_system_action
@@ -305,6 +340,15 @@ class KittApplication:
         self._caption_reply(text)
         await self.tts.speak_desktop(text)
 
+    def _on_escape_key(self) -> bool:
+        if self.control.active:
+            return self.control.cancel()
+        assistant = getattr(self, "assistant", None)
+        if assistant is not None and assistant.confirm.needs_key():
+            assistant.confirm.clear()
+            return True
+        return False
+
     def _sync_esc(self) -> None:
         if sys.platform != "win32":
             return
@@ -322,6 +366,20 @@ class KittApplication:
     def _label_overlay(self, text: str) -> None:
         if self._overlay is not None:
             self._overlay.show_label(text)
+
+    def _integrations_payload(self) -> str:
+        services = [
+            {"name": "MCP", "active": bool(self.cfg.mcp_servers), "detail": f"{len(self.cfg.mcp_servers)}"},
+            {"name": "OBS Studio", "active": bool(self.cfg.obs_host), "detail": f":{self.cfg.obs_port}"},
+            {"name": "GitHub", "active": bool(self.cfg.github_repo), "detail": self.cfg.github_repo[:14]},
+            {"name": "Gmail", "active": self.gmail.connected if hasattr(self, "gmail") else False, "detail": ""},
+            {"name": "Spotify", "active": self.spotify.connected if hasattr(self, "spotify") else False, "detail": ""},
+            {"name": "Discord", "active": bool(self.cfg.discord_webhook), "detail": ""},
+            {"name": "Tasks", "active": bool(self.cfg.notion_token or self.cfg.linear_api_key or self.cfg.todoist_token), "detail": ""},
+            {"name": "Everything", "active": bool(self.everything.available()) if hasattr(self, "everything") else False, "detail": ""},
+            {"name": "Browser CDP", "active": bool(self.cfg.cdp_port), "detail": f":{self.cfg.cdp_port}"},
+        ]
+        return json.dumps({"services": services}, ensure_ascii=False)
 
     def _show_marks(self, marks: list) -> None:
         if self._overlay is not None:
@@ -355,17 +413,23 @@ class KittApplication:
 
     def _capture_guard(self, hidden: bool) -> None:
         overlay = self._overlay
-        if overlay is None or self._gui is None or overlay.excluded or not overlay.isVisible():
+        if overlay is None or self._gui is None or overlay.excluded:
             return
         done = threading.Event()
+        changed = [False]
 
         def apply() -> None:
-            overlay.setWindowOpacity(0.0 if hidden else 1.0)
+            if overlay.isVisible():
+                opacity = 0.0 if hidden else 1.0
+                overlay.setWindowOpacity(opacity)
+                for pane in getattr(overlay, "_extras", ()):
+                    pane.setWindowOpacity(opacity)
+                changed[0] = True
             done.set()
 
         self._gui.call.emit(apply)
         done.wait(0.5)
-        if hidden:
+        if hidden and changed[0]:
             time.sleep(0.08)
 
     async def _brain_tool(self, name: str, data: dict) -> object:
@@ -441,6 +505,8 @@ class KittApplication:
         if self._tray is not None and self._gui is not None:
             self._gui.call.emit(lambda: self._tray.showMessage("K.I.T.T.", text))
         await self.telegram.send_proactive(text, voice=False)
+        if self.cfg.discord_notify_jobs and self.cfg.discord_webhook and hasattr(self, "discord"):
+            await asyncio.to_thread(self.discord.send_direct, text)
         if not self._recording:
             await self.tts.speak_desktop(text)
 
@@ -656,7 +722,11 @@ class KittApplication:
                 self._hud.show("result", arg or "")
             elif norm(kind) in KINDS or ALIASES.get(norm(kind)) in KINDS:
                 target = ALIASES.get(norm(kind), norm(kind))
-                self._hud.show(target)
+                if target == "integrations" and hasattr(self, "cfg"):
+                    payload = await asyncio.to_thread(self._integrations_payload)
+                    self._hud.show(target, payload)
+                else:
+                    self._hud.show(target)
                 if target == "system":
                     return True, await asyncio.to_thread(system_summary)
             else:
@@ -946,6 +1016,9 @@ class KittApplication:
                 loop.run_until_complete(asyncio.wait_for(self.agents.cancel_all(), 8.0))
             except Exception:
                 pass
+            if hasattr(self, "jobs"):
+                for task in list(self.jobs._tasks.values()):
+                    task.cancel()
             try:
                 loop.run_until_complete(asyncio.wait_for(self.brain.close(), 3.0))
             except Exception:

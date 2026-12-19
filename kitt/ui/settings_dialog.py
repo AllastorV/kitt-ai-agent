@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -32,7 +33,8 @@ from PyQt6.QtWidgets import (
 )
 
 from kitt.config import KittConfig
-from kitt.core.gcal import CalendarError, GoogleCalendar, import_client_secret
+from kitt.core.dev_tools import GmailTool, SpotifyTool
+from kitt.core.gcal import CalendarError, GoogleCalendar, default_client_path, import_client_secret
 from kitt.core.i18n import LANGUAGES, t
 from kitt.core.rules import default_rules, hard_rules, read_rules_text, save_rules_text
 from kitt.ui.range_slider import RangeSlider
@@ -135,6 +137,8 @@ QPushButton#primaryBtn:hover {
 
 class SettingsDialog(QDialog):
     _sig_calendar = pyqtSignal(str)
+    _sig_gmail = pyqtSignal(str)
+    _sig_spotify = pyqtSignal(str)
 
     def __init__(self, cfg: KittConfig, on_saved: Callable[[KittConfig], None]) -> None:
         super().__init__()
@@ -279,6 +283,8 @@ class SettingsDialog(QDialog):
         self._cmb_effort = self._choice(
             cfg.api_effort, [("Düşük (hızlı)", "low"), ("Orta", "medium"), ("Yüksek", "high")]
         )
+        self._txt_ollama_url = QLineEdit(cfg.ollama_url)
+        self._txt_ollama_model = QLineEdit(cfg.ollama_model)
         self._txt_ollama_keep = QLineEdit(cfg.ollama_keep_alive)
         self._spn_hist = QSpinBox()
         self._spn_hist.setRange(1, 12)
@@ -294,7 +300,11 @@ class SettingsDialog(QDialog):
             self._row(f_speed, t("Düşünme Derinliği:"), self._cmb_effort),
             self._row(f_speed, "", self._chk_tools),
         ]
-        ollama_rows = [self._row(f_speed, t("Ollama Bellekte Tutma:"), self._txt_ollama_keep)]
+        ollama_rows = [
+            self._row(f_speed, t("Ollama Adresi:"), self._txt_ollama_url),
+            self._row(f_speed, t("Ollama Modeli:"), self._txt_ollama_model),
+            self._row(f_speed, t("Ollama Bellekte Tutma:"), self._txt_ollama_keep),
+        ]
         f_speed.addRow(t("Hatırlanan Tur:"), self._spn_hist)
 
         def _brain_rows(name: str) -> None:
@@ -382,6 +392,132 @@ class SettingsDialog(QDialog):
         self._add_page("Home Assistant", page)
 
         page, v = self._page()
+        f_mcp = self._group(v, "MCP")
+        self._txt_mcp = QPlainTextEdit(json.dumps(cfg.mcp_servers, indent=2, ensure_ascii=False) if cfg.mcp_servers else "{}")
+        self._txt_mcp.setFixedHeight(110)
+        f_mcp.addRow(t("MCP Sunucuları (JSON):"), self._txt_mcp)
+
+        f_obs = self._group(v, "OBS Studio")
+        self._txt_obs_host = QLineEdit(cfg.obs_host)
+        self._spn_obs_port = QSpinBox()
+        self._spn_obs_port.setRange(1, 65535)
+        self._spn_obs_port.setValue(int(cfg.obs_port))
+        self._txt_obs_pass = QLineEdit(cfg.obs_password)
+        self._txt_obs_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        obs_row = QHBoxLayout()
+        obs_row.addWidget(self._txt_obs_host, 2)
+        obs_row.addWidget(self._spn_obs_port, 1)
+        f_obs.addRow(t("Host / Port:"), obs_row)
+        f_obs.addRow(t("WebSocket Şifresi:"), self._txt_obs_pass)
+
+        f_create = self._group(v, t("Yaratıcı & Windows Araçları"))
+        self._txt_blender = QLineEdit(cfg.blender_path)
+        self._txt_blender.setPlaceholderText("blender.exe")
+        self._txt_aerender = QLineEdit(cfg.aerender_path)
+        self._txt_aerender.setPlaceholderText("aerender.exe")
+        self._txt_premiere = QLineEdit(cfg.premiere_path)
+        self._txt_premiere.setPlaceholderText("Adobe Premiere Pro.exe")
+        self._chk_everything = QCheckBox(t("Everything (es.exe) hızlı dosya araması"))
+        self._chk_everything.setChecked(cfg.everything_enabled)
+        self._txt_everything = QLineEdit(cfg.everything_path)
+        self._txt_everything.setPlaceholderText("es.exe")
+        self._spn_cdp = QSpinBox()
+        self._spn_cdp.setRange(1024, 65535)
+        self._spn_cdp.setValue(int(cfg.cdp_port))
+        f_create.addRow("Blender:", self._exe_row(self._txt_blender, "Blender"))
+        f_create.addRow("After Effects:", self._exe_row(self._txt_aerender, "After Effects"))
+        f_create.addRow("Premiere Pro:", self._exe_row(self._txt_premiere, "Premiere Pro"))
+        f_create.addRow("", self._chk_everything)
+        es_rows = [self._row(f_create, "Everything:", self._exe_row(self._txt_everything, "Everything"))]
+        self._bind(self._chk_everything, f_create, es_rows)
+        f_create.addRow(t("Tarayıcı CDP Portu:"), self._spn_cdp)
+        self._add_page(t("MCP & Araçlar"), page)
+
+        page, v = self._page()
+        enc_note = QLabel(t("Tüm anahtarlar ve token'lar Windows DPAPI ile şifreli saklanır."))
+        enc_note.setObjectName("hint")
+        v.addWidget(enc_note)
+        f_gh = self._group(v, "GitHub")
+        self._txt_gh_repo = QLineEdit(cfg.github_repo)
+        self._txt_gh_repo.setPlaceholderText("owner/repo")
+        self._txt_gh_token = QLineEdit(cfg.github_token)
+        self._txt_gh_token.setEchoMode(QLineEdit.EchoMode.Password)
+        f_gh.addRow(t("Varsayılan Depo:"), self._txt_gh_repo)
+        f_gh.addRow("Token:", self._txt_gh_token)
+
+        f_gm = self._group(v, "Gmail")
+        self._lbl_gmail = QLabel()
+        gm_row = QHBoxLayout()
+        self._btn_gmail_connect = QPushButton(t("Bağlan"))
+        self._btn_gmail_connect.clicked.connect(self._connect_gmail)
+        btn_gmail_off = QPushButton(t("Bağlantıyı Kes"))
+        btn_gmail_off.clicked.connect(self._disconnect_gmail)
+        gm_row.addWidget(self._lbl_gmail, 1)
+        gm_row.addWidget(self._btn_gmail_connect)
+        gm_row.addWidget(btn_gmail_off)
+        f_gm.addRow(t("Durum:"), gm_row)
+        self._sig_gmail.connect(self._on_gmail_result)
+        self._refresh_gmail_status()
+
+        f_sp = self._group(v, "Spotify")
+        self._txt_sp_id = QLineEdit(cfg.spotify_client_id)
+        self._txt_sp_sec = QLineEdit(cfg.spotify_client_secret)
+        self._txt_sp_sec.setEchoMode(QLineEdit.EchoMode.Password)
+        self._lbl_spotify = QLabel()
+        sp_row = QHBoxLayout()
+        self._btn_sp_connect = QPushButton(t("Bağlan"))
+        self._btn_sp_connect.clicked.connect(self._connect_spotify)
+        btn_sp_off = QPushButton(t("Bağlantıyı Kes"))
+        btn_sp_off.clicked.connect(self._disconnect_spotify)
+        sp_row.addWidget(self._lbl_spotify, 1)
+        sp_row.addWidget(self._btn_sp_connect)
+        sp_row.addWidget(btn_sp_off)
+        f_sp.addRow("Client ID:", self._txt_sp_id)
+        f_sp.addRow("Client Secret:", self._txt_sp_sec)
+        f_sp.addRow(t("Durum:"), sp_row)
+        self._sig_spotify.connect(self._on_spotify_result)
+        self._refresh_spotify_status()
+
+        f_dc = self._group(v, "Discord")
+        self._txt_discord = QLineEdit(cfg.discord_webhook)
+        self._txt_discord.setEchoMode(QLineEdit.EchoMode.Password)
+        self._chk_discord_jobs = QCheckBox(t("Uzun işler bitince Discord'a özet at"))
+        self._chk_discord_jobs.setChecked(cfg.discord_notify_jobs)
+        f_dc.addRow("Webhook URL:", self._txt_discord)
+        f_dc.addRow("", self._chk_discord_jobs)
+
+        f_ext = self._group(v, t("Görev Servisleri"))
+        self._cmb_task_svc = QComboBox()
+        self._cmb_task_svc.addItems(["Notion", "Linear", "Todoist"])
+        f_ext.addRow(t("Servis:"), self._cmb_task_svc)
+        self._txt_notion_tok = QLineEdit(cfg.notion_token)
+        self._txt_notion_tok.setEchoMode(QLineEdit.EchoMode.Password)
+        self._txt_notion_db = QLineEdit(cfg.notion_database_id)
+        self._txt_linear_key = QLineEdit(cfg.linear_api_key)
+        self._txt_linear_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._txt_linear_team = QLineEdit(cfg.linear_team_id)
+        self._txt_todoist_tok = QLineEdit(cfg.todoist_token)
+        self._txt_todoist_tok.setEchoMode(QLineEdit.EchoMode.Password)
+        notion_rows = [
+            self._row(f_ext, "Notion Token:", self._txt_notion_tok),
+            self._row(f_ext, "Notion DB ID:", self._txt_notion_db),
+        ]
+        linear_rows = [
+            self._row(f_ext, "Linear API Key:", self._txt_linear_key),
+            self._row(f_ext, "Linear Team ID:", self._txt_linear_team),
+        ]
+        todoist_rows = [self._row(f_ext, "Todoist Token:", self._txt_todoist_tok)]
+
+        def _task_svc_rows(name: str) -> None:
+            for rows, key in ((notion_rows, "Notion"), (linear_rows, "Linear"), (todoist_rows, "Todoist")):
+                for row in rows:
+                    f_ext.setRowVisible(row, name == key)
+
+        self._cmb_task_svc.currentTextChanged.connect(_task_svc_rows)
+        _task_svc_rows(self._cmb_task_svc.currentText())
+        self._add_page(t("Geliştirici & Servisler"), page)
+
+        page, v = self._page()
         f_orb = self._group(v, "Orb")
         self._chk_orb_vis = QCheckBox(t("Masaüstünde Orb görünür"))
         self._chk_orb_vis.setChecked(cfg.orb_visible)
@@ -394,6 +530,15 @@ class SettingsDialog(QDialog):
         orb_row.addWidget(self._chk_orb_top)
         orb_row.addStretch(1)
         f_orb.addRow(orb_row)
+        self._chk_quips = QCheckBox(t("Bekleme esprileri"))
+        self._chk_quips.setChecked(cfg.quips_enabled)
+        self._spn_scanner = QSpinBox()
+        self._spn_scanner.setRange(0, 60)
+        self._spn_scanner.setSuffix(t(" dk"))
+        self._spn_scanner.setSpecialValueText(t("Kapalı"))
+        self._spn_scanner.setValue(int(cfg.scanner_idle_minutes))
+        f_orb.addRow(t("Tarayıcı Modu:"), self._spn_scanner)
+        f_orb.addRow("", self._chk_quips)
 
         f_pet = self._group(v, t("Arabalar"))
         self._chk_pet = QCheckBox(t("Görev çubuğunda K.I.T.T. ve K.A.R.R. arabaları"))
@@ -580,6 +725,19 @@ class SettingsDialog(QDialog):
         else:
             self._lbl_gcal.setText(t("Bağlı") if cal.connected else t("Bağlı değil"))
 
+    def _exe_row(self, field: QLineEdit, title: str) -> QHBoxLayout:
+        row = QHBoxLayout()
+        btn = QPushButton(t("Seç"))
+        btn.clicked.connect(lambda: self._browse_exe(field, title))
+        row.addWidget(field, 1)
+        row.addWidget(btn)
+        return row
+
+    def _browse_exe(self, field: QLineEdit, title: str) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, title, field.text(), "EXE (*.exe)")
+        if path:
+            field.setText(path)
+
     def _browse_gclient(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, t("İstemci Dosyası Seç"), self._txt_gclient.text(), "JSON (*.json)")
         if path:
@@ -618,6 +776,93 @@ class SettingsDialog(QDialog):
         self._calendar().disconnect()
         self._refresh_calendar_status()
 
+    def _gmail(self) -> GmailTool:
+        return GmailTool(lambda: self._txt_gclient.text().strip())
+
+    def _refresh_gmail_status(self) -> None:
+        gm = self._gmail()
+        if not gm.configured:
+            self._lbl_gmail.setText(t("Önce Google Takvim sekmesinden istemci dosyası seç"))
+        else:
+            self._lbl_gmail.setText(t("Bağlı") if gm.connected else t("Bağlı değil"))
+
+    def _connect_gmail(self) -> None:
+        client_path = self._txt_gclient.text().strip()
+        gm = GmailTool(lambda: client_path)
+        if not gm.configured:
+            self._refresh_gmail_status()
+            return
+        self._btn_gmail_connect.setEnabled(False)
+        self._lbl_gmail.setText(t("Tarayıcıda Google onayı bekleniyor..."))
+
+        def _work() -> None:
+            try:
+                gm.authorize()
+                err = ""
+            except Exception as exc:
+                err = str(exc) or "error"
+            try:
+                self._sig_gmail.emit(err)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_gmail_result(self, error: str) -> None:
+        self._btn_gmail_connect.setEnabled(True)
+        if error:
+            self._lbl_gmail.setText(t("Bağlanamadı: {err}", err=error))
+        else:
+            self._refresh_gmail_status()
+
+    def _disconnect_gmail(self) -> None:
+        self._gmail().disconnect()
+        self._refresh_gmail_status()
+
+    def _spotify(self) -> SpotifyTool:
+        return SpotifyTool(lambda: (self._txt_sp_id.text().strip(), self._txt_sp_sec.text().strip()))
+
+    def _refresh_spotify_status(self) -> None:
+        sp = self._spotify()
+        if not self._txt_sp_id.text().strip():
+            self._lbl_spotify.setText(t("Client ID girilmedi"))
+        else:
+            self._lbl_spotify.setText(t("Bağlı") if sp.connected else t("Bağlı değil"))
+
+    def _connect_spotify(self) -> None:
+        sp_id = self._txt_sp_id.text().strip()
+        sp_sec = self._txt_sp_sec.text().strip()
+        if not sp_id:
+            self._refresh_spotify_status()
+            return
+        sp = SpotifyTool(lambda: (sp_id, sp_sec))
+        self._btn_sp_connect.setEnabled(False)
+        self._lbl_spotify.setText(t("Tarayıcıda Spotify onayı bekleniyor..."))
+
+        def _work() -> None:
+            try:
+                sp.authorize()
+                err = ""
+            except Exception as exc:
+                err = str(exc) or "error"
+            try:
+                self._sig_spotify.emit(err)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_spotify_result(self, error: str) -> None:
+        self._btn_sp_connect.setEnabled(True)
+        if error:
+            self._lbl_spotify.setText(t("Bağlanamadı: {err}", err=error))
+        else:
+            self._refresh_spotify_status()
+
+    def _disconnect_spotify(self) -> None:
+        self._spotify().disconnect()
+        self._refresh_spotify_status()
+
     def apply_and_save(self) -> KittConfig:
         if self._txt_rules.toPlainText().strip() != read_rules_text().strip():
             save_rules_text(self._txt_rules.toPlainText())
@@ -626,9 +871,15 @@ class SettingsDialog(QDialog):
         gclient = self._txt_gclient.text().strip()
         if gclient and Path(gclient).is_file():
             try:
-                gclient = str(import_client_secret(Path(gclient)))
+                if Path(gclient).resolve() != default_client_path().resolve():
+                    gclient = str(import_client_secret(Path(gclient)))
             except (CalendarError, OSError, ValueError):
                 pass
+        try:
+            mcp_parsed = json.loads(self._txt_mcp.toPlainText().strip() or "{}")
+            mcp_servers = mcp_parsed if isinstance(mcp_parsed, dict) else self._cfg.mcp_servers
+        except ValueError:
+            mcp_servers = self._cfg.mcp_servers
         updated = replace(
             self._cfg,
             enabled_agents={
@@ -644,6 +895,8 @@ class SettingsDialog(QDialog):
             claude_model=self._cmb_claude_model.currentData(),
             api_model=self._cmb_api_model.currentData(),
             api_effort=self._cmb_effort.currentData(),
+            ollama_url=self._txt_ollama_url.text().strip() or "http://127.0.0.1:11434",
+            ollama_model=self._txt_ollama_model.text().strip() or "qwen2.5:7b",
             ollama_keep_alive=self._txt_ollama_keep.text().strip(),
             stt_engine=self._cmb_stt.currentData(),
             tts_keep_loaded_minutes=float(self._spn_tts_keep.value()),
@@ -668,6 +921,8 @@ class SettingsDialog(QDialog):
             ha_token=self._txt_ha_token.text().strip(),
             orb_visible=self._chk_orb_vis.isChecked(),
             orb_always_on_top=self._chk_orb_top.isChecked(),
+            quips_enabled=self._chk_quips.isChecked(),
+            scanner_idle_minutes=float(self._spn_scanner.value()),
             captions_enabled=self._chk_cap.isChecked(),
             pet_enabled=self._chk_pet.isChecked(),
             pet_mode=self._cmb_pet_mode.currentData(),
@@ -685,6 +940,27 @@ class SettingsDialog(QDialog):
             party_rgb_max_brightness=self._rng_party.values()[1],
             google_client_path=gclient,
             google_calendar_id=self._txt_gcal_id.text().strip() or "primary",
+            mcp_servers=mcp_servers,
+            obs_host=self._txt_obs_host.text().strip() or "127.0.0.1",
+            obs_port=int(self._spn_obs_port.value()),
+            obs_password=self._txt_obs_pass.text().strip(),
+            blender_path=self._txt_blender.text().strip(),
+            aerender_path=self._txt_aerender.text().strip(),
+            premiere_path=self._txt_premiere.text().strip(),
+            github_repo=self._txt_gh_repo.text().strip(),
+            github_token=self._txt_gh_token.text().strip(),
+            spotify_client_id=self._txt_sp_id.text().strip(),
+            spotify_client_secret=self._txt_sp_sec.text().strip(),
+            discord_webhook=self._txt_discord.text().strip(),
+            discord_notify_jobs=self._chk_discord_jobs.isChecked(),
+            notion_token=self._txt_notion_tok.text().strip(),
+            notion_database_id=self._txt_notion_db.text().strip(),
+            linear_api_key=self._txt_linear_key.text().strip(),
+            linear_team_id=self._txt_linear_team.text().strip(),
+            todoist_token=self._txt_todoist_tok.text().strip(),
+            everything_enabled=self._chk_everything.isChecked(),
+            everything_path=self._txt_everything.text().strip(),
+            cdp_port=int(self._spn_cdp.value()),
         )
         self._cfg = updated
         self._on_saved(updated)

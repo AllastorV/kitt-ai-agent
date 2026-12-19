@@ -11,7 +11,7 @@ from kitt.core.i18n import t
 
 HOLD_LIMIT_S = 5.0
 POLL_S = 0.05
-TYPING_ACTIONS = frozenset({"type_text", "key_combo"})
+TYPING_ACTIONS = frozenset({"type_text", "paste_text", "key_combo"})
 
 
 class GuardProbe(Protocol):

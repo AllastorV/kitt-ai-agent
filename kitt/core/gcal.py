@@ -414,7 +414,10 @@ class GoogleCalendar:
             "POST", TOKEN_URL, {"Content-Type": "application/x-www-form-urlencoded"},
             urllib.parse.urlencode(fields).encode("utf-8"),
         )
-        data = json.loads(raw or b"{}")
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError as exc:
+            raise CalendarError(f"HTTP {status}") from exc
         if status >= 400 or "access_token" not in data:
             raise CalendarError(str(data.get("error_description") or data.get("error") or status))
         return data
@@ -493,7 +496,10 @@ class GoogleCalendar:
                 except (ValueError, AttributeError):
                     msg = ""
                 raise CalendarError(msg or f"HTTP {status}")
-            return json.loads(raw) if raw else {}
+            try:
+                return json.loads(raw) if raw else {}
+            except ValueError as exc:
+                raise CalendarError(f"HTTP {status}") from exc
         raise CalendarError("HTTP 401")
 
     def list_events(self, start: datetime, end: datetime, limit: int = 50) -> list[CalEvent]:

@@ -2,12 +2,25 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from kitt.core.secret_store import protect_fields, unprotect_fields
+from kitt.core.secret_store import is_protected, protect, protect_fields, unprotect, unprotect_fields
 
-SECRET_FIELDS = ("telegram_token", "ha_token")
+_SAVE_LOCK = threading.Lock()
+
+SECRET_FIELDS = (
+    "telegram_token",
+    "ha_token",
+    "obs_password",
+    "github_token",
+    "spotify_client_secret",
+    "discord_webhook",
+    "notion_token",
+    "linear_api_key",
+    "todoist_token",
+)
 
 
 def default_config_path() -> Path:
@@ -97,6 +110,66 @@ class KittConfig:
     ollama_model: str = "qwen2.5:7b"
     google_client_path: str = ""
     google_calendar_id: str = "primary"
+    mcp_servers: dict[str, dict[str, object]] = field(default_factory=dict)
+    obs_host: str = "127.0.0.1"
+    obs_port: int = 4455
+    obs_password: str = ""
+    blender_path: str = ""
+    aerender_path: str = ""
+    premiere_path: str = ""
+    github_repo: str = ""
+    github_token: str = ""
+    spotify_client_id: str = ""
+    spotify_client_secret: str = ""
+    discord_webhook: str = ""
+    discord_notify_jobs: bool = False
+    notion_token: str = ""
+    notion_database_id: str = ""
+    linear_api_key: str = ""
+    linear_team_id: str = ""
+    todoist_token: str = ""
+    everything_enabled: bool = True
+    everything_path: str = ""
+    cdp_port: int = 9222
+
+
+def _protect_mcp(servers: object) -> dict[str, dict[str, object]]:
+    if not isinstance(servers, dict):
+        return {}
+    out: dict[str, dict[str, object]] = {}
+    for name, entry in servers.items():
+        if not isinstance(entry, dict):
+            continue
+        item = dict(entry)
+        for bag in ("env", "headers"):
+            if isinstance(item.get(bag), dict):
+                item[bag] = {k: protect(v) if isinstance(v, str) and v else v for k, v in item[bag].items()}
+        out[str(name)] = item
+    return out
+
+
+def _unprotect_mcp(servers: object) -> tuple[dict[str, dict[str, object]], bool]:
+    if not isinstance(servers, dict):
+        return {}, False
+    out: dict[str, dict[str, object]] = {}
+    had_plain = False
+    for name, entry in servers.items():
+        if not isinstance(entry, dict):
+            continue
+        item = dict(entry)
+        for bag in ("env", "headers"):
+            if isinstance(item.get(bag), dict):
+                clean = {}
+                for k, v in item[bag].items():
+                    if isinstance(v, str) and v:
+                        if not is_protected(v):
+                            had_plain = True
+                        clean[k] = unprotect(v)
+                    else:
+                        clean[k] = v
+                item[bag] = clean
+        out[str(name)] = item
+    return out, had_plain
 
 
 def load_config(path: Path | None = None) -> KittConfig:
@@ -106,9 +179,15 @@ def load_config(path: Path | None = None) -> KittConfig:
     raw = json.loads(target.read_text(encoding="utf-8"))
     defaults = asdict(KittConfig())
     merged = {k: raw.get(k, v) for k, v in defaults.items()}
+    had_corrupt = any(
+        isinstance(merged.get(k), str) and is_protected(merged[k]) and not unprotect(merged[k])
+        for k in SECRET_FIELDS
+    )
     decrypted, had_plain = unprotect_fields(merged, SECRET_FIELDS)
+    mcp_clean, mcp_plain = _unprotect_mcp(decrypted.get("mcp_servers"))
+    decrypted["mcp_servers"] = mcp_clean
     cfg = KittConfig(**decrypted)
-    if had_plain:
+    if (had_plain or mcp_plain) and not had_corrupt:
         try:
             save_config(cfg, target)
         except OSError:
@@ -118,9 +197,14 @@ def load_config(path: Path | None = None) -> KittConfig:
 
 def save_config(cfg: KittConfig, path: Path | None = None) -> None:
     target = path or default_config_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
     stored = protect_fields(asdict(cfg), SECRET_FIELDS)
-    target.write_text(json.dumps(stored, indent=2, ensure_ascii=False), encoding="utf-8")
+    stored["mcp_servers"] = _protect_mcp(stored.get("mcp_servers"))
+    payload = json.dumps(stored, indent=2, ensure_ascii=False)
+    with _SAVE_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, target)
 
 
 def redact_config(cfg: KittConfig) -> dict[str, object]:
@@ -128,4 +212,16 @@ def redact_config(cfg: KittConfig) -> dict[str, object]:
     for key in SECRET_FIELDS:
         if data.get(key):
             data[key] = "***"
+    servers = data.get("mcp_servers")
+    if isinstance(servers, dict):
+        redacted_servers = {}
+        for name, entry in servers.items():
+            if not isinstance(entry, dict):
+                continue
+            item = dict(entry)
+            for bag in ("env", "headers"):
+                if isinstance(item.get(bag), dict):
+                    item[bag] = {k: "***" if v else "" for k, v in item[bag].items()}
+            redacted_servers[name] = item
+        data["mcp_servers"] = redacted_servers
     return data
