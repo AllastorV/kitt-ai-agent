@@ -57,7 +57,7 @@ from kitt.core.memory import ConversationLog
 from kitt.core.naming import fill, set_user_name
 from kitt.core.quips import Quips, idle_seconds
 from kitt.core.orchestrator import KittOrchestrator
-from kitt.core.rules import RedactingFilter
+from kitt.core.rules import RedactingFilter, redact
 from kitt.core.safety import ApprovalGate
 from kitt.core.screen import capture_screen
 from kitt.core.system_actions import SystemActions
@@ -187,9 +187,12 @@ class KittApplication:
         )
         self.inbox = TaskInbox(on_stop=self.control.cancel)
         self.jobs = JobBoard(on_done=self._notify)
-        self.everything = EverythingSearch(lambda: self.cfg.everything_enabled, lambda: self.cfg.everything_path)
+        self.everything = EverythingSearch(
+            lambda: self._is_service_enabled("everything"),
+            lambda: self.cfg.everything_path,
+        )
         self.files = FileTools(fast_find=self.everything.search)
-        self.mcp = McpTool(lambda: self.cfg.mcp_servers)
+        self.mcp = McpTool(lambda: self.cfg.mcp_servers, is_enabled=self._is_service_enabled)
         self.obs = ObsTool(lambda: (self.cfg.obs_host, self.cfg.obs_port, self.cfg.obs_password))
         self.github = GitHubTool(lambda: (self.cfg.github_repo, self.cfg.github_token))
         self.gmail = GmailTool(lambda: self.cfg.google_client_path)
@@ -202,6 +205,7 @@ class KittApplication:
                 "linear_api_key": self.cfg.linear_api_key,
                 "linear_team_id": self.cfg.linear_team_id,
                 "todoist_token": self.cfg.todoist_token,
+                "disabled": list(self.cfg.disabled_services),
             }
         )
         self.cdp = BrowserCdpTool(lambda: self.cfg.cdp_port)
@@ -221,6 +225,7 @@ class KittApplication:
             guard=InputGuard(Win32Probe(self._keys) if sys.platform == "win32" else None),
             badges=BadgeBoard(on_marks=self._show_marks),
             check=ClickCheck(),
+            service_enabled=self._is_service_enabled,
             tools=[
                 self.files,
                 self.jobs,
@@ -367,17 +372,175 @@ class KittApplication:
         if self._overlay is not None:
             self._overlay.show_label(text)
 
+    def _is_service_enabled(self, service_id: str) -> bool:
+        disabled = set(self.cfg.disabled_services)
+        if service_id == "everything":
+            return bool(self.cfg.everything_enabled) and "everything" not in disabled
+        if service_id.startswith("mcp:"):
+            return "mcp" not in disabled and service_id not in disabled
+        if service_id.startswith("tasks:"):
+            return "tasks" not in disabled and service_id not in disabled
+        if service_id in ("blender", "adobe", "ytdlp"):
+            return "creative" not in disabled and service_id not in disabled
+        return service_id not in disabled
+
+    def _on_service_toggle(self, service_id: str, enabled: bool) -> None:
+        disabled = set(self.cfg.disabled_services)
+        if service_id == "mcp:*":
+            disabled.discard("mcp")
+            for name in self.cfg.mcp_servers:
+                key = f"mcp:{name}"
+                if enabled:
+                    disabled.discard(key)
+                else:
+                    disabled.add(key)
+        elif service_id == "tasks:*":
+            disabled.discard("tasks")
+            for sub in ("tasks:notion", "tasks:linear", "tasks:todoist"):
+                if enabled:
+                    disabled.discard(sub)
+                else:
+                    disabled.add(sub)
+        elif service_id == "creative:*":
+            disabled.discard("creative")
+            for sub in ("blender", "adobe", "ytdlp"):
+                if enabled:
+                    disabled.discard(sub)
+                else:
+                    disabled.add(sub)
+        else:
+            if service_id == "everything":
+                self.cfg.everything_enabled = enabled
+            if service_id.startswith("mcp:") and enabled:
+                disabled.discard("mcp")
+            if service_id.startswith("tasks:") and enabled:
+                disabled.discard("tasks")
+            if service_id in ("blender", "adobe", "ytdlp") and enabled:
+                disabled.discard("creative")
+            if enabled:
+                disabled.discard(service_id)
+            else:
+                disabled.add(service_id)
+        self.cfg.disabled_services = sorted(disabled)
+        try:
+            save_config(self.cfg, self._config_path)
+        except OSError as exc:
+            _LOG.warning("service_toggle_save_failed err=%s", exc)
+        if self._hud is not None:
+            panel = self._hud.panels.get("integrations")
+            if panel is not None and panel.tool is not None:
+                panel.tool.load(self._integrations_payload())
+
     def _integrations_payload(self) -> str:
+        mcp_children = []
+        for name, raw in (self.cfg.mcp_servers or {}).items():
+            if not isinstance(raw, dict):
+                continue
+            transport = "http" if raw.get("url") else "stdio"
+            spec_ok = bool(raw.get("enabled", True)) and bool(raw.get("command") or raw.get("url"))
+            en = self._is_service_enabled(f"mcp:{name}") and bool(raw.get("enabled", True))
+            mcp_children.append({
+                "id": f"mcp:{name}",
+                "name": str(name),
+                "active": spec_ok and en,
+                "enabled": en,
+                "detail": transport,
+            })
+        mcp_on = sum(1 for c in mcp_children if c["active"])
+
+        task_children = [
+            {
+                "id": "tasks:notion",
+                "name": "Notion",
+                "active": bool(self.cfg.notion_token and self.cfg.notion_database_id) and self._is_service_enabled("tasks:notion"),
+                "enabled": self._is_service_enabled("tasks:notion"),
+                "detail": t("Bağlı") if (self.cfg.notion_token and self.cfg.notion_database_id) else t("Ayarlanmadı"),
+            },
+            {
+                "id": "tasks:linear",
+                "name": "Linear",
+                "active": bool(self.cfg.linear_api_key) and self._is_service_enabled("tasks:linear"),
+                "enabled": self._is_service_enabled("tasks:linear"),
+                "detail": t("Bağlı") if self.cfg.linear_api_key else t("Ayarlanmadı"),
+            },
+            {
+                "id": "tasks:todoist",
+                "name": "Todoist",
+                "active": bool(self.cfg.todoist_token) and self._is_service_enabled("tasks:todoist"),
+                "enabled": self._is_service_enabled("tasks:todoist"),
+                "detail": t("Bağlı") if self.cfg.todoist_token else t("Ayarlanmadı"),
+            },
+        ]
+        tasks_on = sum(1 for c in task_children if c["active"])
+
+        creative_children = [
+            {
+                "id": "blender",
+                "name": "Blender",
+                "active": self._is_service_enabled("blender"),
+                "enabled": self._is_service_enabled("blender"),
+                "detail": Path(self.cfg.blender_path).name if self.cfg.blender_path else t("Otomatik"),
+            },
+            {
+                "id": "adobe",
+                "name": "AE / Premiere",
+                "active": self._is_service_enabled("adobe"),
+                "enabled": self._is_service_enabled("adobe"),
+                "detail": Path(self.cfg.aerender_path or self.cfg.premiere_path).name if (self.cfg.aerender_path or self.cfg.premiere_path) else t("Otomatik"),
+            },
+            {
+                "id": "ytdlp",
+                "name": "yt-dlp",
+                "active": self._is_service_enabled("ytdlp"),
+                "enabled": self._is_service_enabled("ytdlp"),
+                "detail": "CLI",
+            },
+        ]
+        creative_on = sum(1 for c in creative_children if c["active"])
+
+        obs_en = self._is_service_enabled("obs")
+        gh_en = self._is_service_enabled("github")
+        gm_en = self._is_service_enabled("gmail")
+        sp_en = self._is_service_enabled("spotify")
+        dc_en = self._is_service_enabled("discord")
+        ev_en = self._is_service_enabled("everything")
+        cdp_en = self._is_service_enabled("cdp")
         services = [
-            {"name": "MCP", "active": bool(self.cfg.mcp_servers), "detail": f"{len(self.cfg.mcp_servers)}"},
-            {"name": "OBS Studio", "active": bool(self.cfg.obs_host), "detail": f":{self.cfg.obs_port}"},
-            {"name": "GitHub", "active": bool(self.cfg.github_repo), "detail": self.cfg.github_repo[:14]},
-            {"name": "Gmail", "active": self.gmail.connected if hasattr(self, "gmail") else False, "detail": ""},
-            {"name": "Spotify", "active": self.spotify.connected if hasattr(self, "spotify") else False, "detail": ""},
-            {"name": "Discord", "active": bool(self.cfg.discord_webhook), "detail": ""},
-            {"name": "Tasks", "active": bool(self.cfg.notion_token or self.cfg.linear_api_key or self.cfg.todoist_token), "detail": ""},
-            {"name": "Everything", "active": bool(self.everything.available()) if hasattr(self, "everything") else False, "detail": ""},
-            {"name": "Browser CDP", "active": bool(self.cfg.cdp_port), "detail": f":{self.cfg.cdp_port}"},
+            {
+                "id": "mcp",
+                "name": "MCP",
+                "active": mcp_on > 0,
+                "enabled": mcp_on > 0,
+                "detail": f"{mcp_on}/{len(mcp_children)}" if mcp_children else "0",
+                "expandable": True,
+                "empty_hint": t("Ayarlar › MCP & Araçlar'dan MCP sunucusu ekle."),
+                "children": mcp_children,
+            },
+            {"id": "obs", "name": "OBS Studio", "active": bool(self.cfg.obs_host) and obs_en, "enabled": obs_en, "detail": f":{self.cfg.obs_port}"},
+            {
+                "id": "creative",
+                "name": t("Kreatif"),
+                "active": creative_on > 0,
+                "enabled": creative_on > 0,
+                "detail": f"{creative_on}/{len(creative_children)}",
+                "expandable": True,
+                "children": creative_children,
+            },
+            {"id": "github", "name": "GitHub", "active": bool(self.cfg.github_repo or self.cfg.github_token) and gh_en, "enabled": gh_en, "detail": self.cfg.github_repo[:14]},
+            {"id": "gmail", "name": "Gmail", "active": (self.gmail.connected if hasattr(self, "gmail") else False) and gm_en, "enabled": gm_en, "detail": ""},
+            {"id": "spotify", "name": "Spotify", "active": (self.spotify.connected if hasattr(self, "spotify") else False) and sp_en, "enabled": sp_en, "detail": ""},
+            {"id": "discord", "name": "Discord", "active": bool(self.cfg.discord_webhook) and dc_en, "enabled": dc_en, "detail": ""},
+            {
+                "id": "tasks",
+                "name": t("Görevler"),
+                "active": tasks_on > 0,
+                "enabled": tasks_on > 0,
+                "detail": f"{tasks_on}/{len(task_children)}",
+                "expandable": True,
+                "children": task_children,
+            },
+            {"id": "everything", "name": "Everything", "active": (bool(self.everything.available()) if hasattr(self, "everything") else False) and ev_en, "enabled": ev_en, "detail": ""},
+            {"id": "cdp", "name": "Browser CDP", "active": bool(self.cfg.cdp_port) and cdp_en, "enabled": cdp_en, "detail": f":{self.cfg.cdp_port}"},
         ]
         return json.dumps({"services": services}, ensure_ascii=False)
 
@@ -439,11 +602,12 @@ class KittApplication:
             if self.control.active:
                 self.control.set_step(step_label(action, arg))
             ok, detail = await self._run_system_action(action, arg)
+            detail = redact(detail)
             if ok and detail and (self.assistant.confirm.serial, self.calendar_actions.serial) != before:
                 return CONFIRM_PREFIX + detail
             return ("ok: " if ok else "failed: ") + (detail or "-")
         if name == "list_windows":
-            return (await self.assistant.execute("window_list", ""))[1]
+            return redact((await self.assistant.execute("window_list", ""))[1])
         if name == "look_screen":
             raw = await self.screen_control.snapshot()
             if raw is None:
@@ -505,7 +669,7 @@ class KittApplication:
         if self._tray is not None and self._gui is not None:
             self._gui.call.emit(lambda: self._tray.showMessage("K.I.T.T.", text))
         await self.telegram.send_proactive(text, voice=False)
-        if self.cfg.discord_notify_jobs and self.cfg.discord_webhook and hasattr(self, "discord"):
+        if self.cfg.discord_notify_jobs and self.cfg.discord_webhook and self._is_service_enabled("discord") and hasattr(self, "discord"):
             await asyncio.to_thread(self.discord.send_direct, text)
         if not self._recording:
             await self.tts.speak_desktop(text)
@@ -1266,6 +1430,7 @@ class KittApplication:
         self._hud.vault = self.cfg.obsidian_vault_path
         self._hud.on_timer_done = self._on_timer_done
         self._hud.on_calendar_delete = lambda event_id: self._schedule(self._confirm_calendar_delete(event_id))
+        self._hud.on_service_toggle = self._on_service_toggle
         self._caption = CaptionBar(self.bus)
         self._overlay = ControlOverlay()
         self._caption.set_enabled(self.cfg.captions_enabled or self.cfg.silent_mode)

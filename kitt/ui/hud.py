@@ -521,6 +521,7 @@ class HudManager(QObject):
         self.vault = ""
         self.on_timer_done = None
         self.on_calendar_delete = None
+        self.on_service_toggle = None
         self.request.connect(self._handle)
         self._sig_mode.connect(self._apply_mode)
         bus.subscribe_mode(lambda name, value: self._sig_mode.emit(name, value))
@@ -642,8 +643,10 @@ class HudManager(QObject):
             tool.on_delete = self.on_calendar_delete
             if arg:
                 tool.load(arg)
-        if kind == "integrations" and arg:
-            tool.load(arg)
+        if kind == "integrations":
+            tool.on_toggle = self.on_service_toggle
+            if arg:
+                tool.load(arg)
         if kind == "files" and arg:
             tool.search(arg)
         if kind == "note":

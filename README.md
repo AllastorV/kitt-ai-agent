@@ -247,7 +247,7 @@ Drag any files or folders onto the orb. They are added to the conversation conte
 
 ## HUD panels
 
-<img src="media/panels.png" alt="Timer, weather, media, files, notes, network and agent terminal panels" width="100%">
+<img src="media/panels.png" alt="Timer, weather, media, files, notes, network, agent terminal, calendar and services panels" width="100%">
 
 | Panel | Shows |
 |---|---|
@@ -265,7 +265,7 @@ Drag any files or folders onto the orb. They are added to the conversation conte
 | **Notes** | Shows a note from your Obsidian vault, or adds a quick note to `K.I.T.T. Notes.md`. |
 | **Network** | Live download and upload speed chart and the downloads in progress. |
 | **Calendar** | Google Calendar for today, tomorrow or the week: segmented date, countdown to the next event, a 07:00 to 23:00 timeline, a seven-day strip and the event list. Deleting asks for a click on **DELETE?**. |
-| **Services** | Live overview of configured MCP servers, OBS Studio, creative tools, GitHub, Gmail, Spotify, Discord, Notion/Linear/Todoist, Everything and Browser CDP. |
+| **Services** | Interactive toggle board for MCP servers, OBS Studio, Creative tools, GitHub, Gmail, Spotify, Discord, Tasks (Notion/Linear/Todoist), Everything and Browser CDP — click any card to toggle it on/off, or click grouped cards (**MCP**, **Creative**, **Tasks**) to open their sub-list and toggle individual servers or tools. |
 
 Layouts: `right`, `left`, `top`, `bottom`, `center`. Positions: `top_right`, `bottom_right`, `top_left`, `bottom_left`, `center`, `top_center`, `bottom_center`. Sizes: `small`, `medium`, `large`.
 

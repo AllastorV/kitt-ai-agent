@@ -3,11 +3,15 @@ from __future__ import annotations
 import base64
 import ctypes
 import sys
+import threading
 from ctypes import wintypes
+from typing import Iterable
 
 PREFIX = "enc:dpapi:"
 _ENTROPY = b"kitt-local-secret-v1"
 _UI_FORBIDDEN = 0x01
+_SECRETS_LOCK = threading.Lock()
+_RUNTIME_SECRETS: tuple[str, ...] = ()
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -113,3 +117,22 @@ def unprotect_fields(data: dict, keys: tuple[str, ...]) -> tuple[dict, bool]:
                 had_plain = True
             out[key] = unprotect(val)
     return out, had_plain
+
+
+def register_secrets(values: Iterable[str]) -> None:
+    cleaned = sorted({v for v in values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
+    with _SECRETS_LOCK:
+        global _RUNTIME_SECRETS
+        _RUNTIME_SECRETS = tuple(cleaned)
+
+
+def scrub_secrets(text: str, mask: str) -> str:
+    if not text:
+        return text
+    with _SECRETS_LOCK:
+        secrets = _RUNTIME_SECRETS
+    out = text
+    for secret in secrets:
+        if secret in out:
+            out = out.replace(secret, mask)
+    return out

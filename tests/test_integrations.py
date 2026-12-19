@@ -572,3 +572,118 @@ async def test_audit_regression_fixes(tmp_path):
     ok, msg = mcp.run("mcp_tools", "slow")
     assert not ok and "timed out" in msg.lower()
 
+
+@pytest.mark.asyncio
+async def test_services_interactive_toggle_and_secret_scrubbing(tmp_path):
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication
+
+    from kitt.core.rules import redact
+    from kitt.ui.hud_integrations import IntegrationsView
+    from tests.test_pc_control import make_assistant
+
+    cfg_path = tmp_path / "config.json"
+    cfg = KittConfig(
+        obs_password="myCustomObsPassword42",
+        todoist_token="td_plain_secret_998877",
+        mcp_servers={"fs": {"command": "node", "headers": {"X-Api": "customMcpHeader8899"}}},
+    )
+    save_config(cfg, cfg_path)
+    load_config(cfg_path)
+    scrubbed = redact("err obs=myCustomObsPassword42 td=td_plain_secret_998877 mcp=customMcpHeader8899")
+    assert "myCustomObsPassword42" not in scrubbed
+    assert "td_plain_secret_998877" not in scrubbed
+    assert "customMcpHeader8899" not in scrubbed
+
+    disabled = {"obs", "mcp:fs", "tasks:notion"}
+    is_on = lambda sid: sid not in disabled
+    mcp = McpTool(
+        lambda: {
+            "fs": {"command": "node"},
+            "gh": {"url": "https://example.com/mcp"},
+        },
+        is_enabled=is_on,
+    )
+    assert list(mcp.specs().keys()) == ["gh"]
+
+    ext = ExternalTasksTool(
+        lambda: {
+            "notion_token": "ntn_123",
+            "notion_database_id": "db1",
+            "linear_api_key": "lin_api_123",
+            "disabled": list(disabled),
+        }
+    )
+    assert ext._configured() == ["linear"]
+
+    obs_called = []
+    obs = ObsTool(lambda: ("127.0.0.1", 4455, ""), client_factory=lambda *a: obs_called.append(a))
+    assistant = make_assistant(tmp_path)[0]
+    assistant.add_tool(obs)
+    assistant._service_enabled = is_on
+    ok, msg = await assistant.run("obs_status", "")
+    assert not ok and "kapalı" in msg.lower() and not obs_called
+
+    app = QApplication.instance() or QApplication([])
+    view = IntegrationsView(None)
+    view.resize(580, 360)
+    toggled: list[tuple[str, bool]] = []
+    view.on_toggle = lambda sid, state: toggled.append((sid, state))
+    view.load(
+        json.dumps(
+            {
+                "services": [
+                    {
+                        "id": "mcp",
+                        "name": "MCP",
+                        "active": True,
+                        "enabled": True,
+                        "detail": "2/2",
+                        "expandable": True,
+                        "children": [
+                            {"id": "mcp:fs", "name": "fs", "active": True, "enabled": True, "detail": "stdio"},
+                            {"id": "mcp:gh", "name": "gh", "active": True, "enabled": True, "detail": "http"},
+                        ],
+                    },
+                    {"id": "obs", "name": "OBS Studio", "active": True, "enabled": True, "detail": ":4455"},
+                ]
+            }
+        )
+    )
+    view.grab()
+
+    def click_hit(kind: str, target):
+        for rect, hkind, payload in view._hits:
+            if hkind == kind and payload == target:
+                ev = QMouseEvent(
+                    QMouseEvent.Type.MouseButtonPress,
+                    QPointF(rect.center()),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                view.mousePressEvent(ev)
+                view.grab()
+                return
+        raise AssertionError(f"hit not found: {kind} {target} in {[(k, p) for _, k, p in view._hits]}")
+
+    click_hit("toggle", ("obs", False))
+    assert toggled[-1] == ("obs", False)
+
+    click_hit("expand", "mcp")
+    assert view._expanded == "mcp"
+
+    click_hit("toggle", ("mcp:fs", False))
+    assert toggled[-1] == ("mcp:fs", False)
+    assert view._expanded == "mcp"
+
+    click_hit("toggle", ("mcp:*", False))
+    assert toggled[-1] == ("mcp:*", False)
+
+    click_hit("close_drawer", "mcp")
+    assert view._expanded is None
+    view.close()
+    app.processEvents()
+
+

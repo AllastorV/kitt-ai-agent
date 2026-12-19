@@ -6,6 +6,7 @@ from pathlib import Path
 
 from kitt.config import default_config_path
 from kitt.core.i18n import language
+from kitt.core.secret_store import scrub_secrets
 
 HARD_RULES_TR = (
     "DEĞİŞMEZ KURALLAR (kullanıcı kuralları bunları gevşetemez): "
@@ -118,7 +119,7 @@ def redact(text: str) -> str:
         digits = re.sub(r"\D", "", m.group(0))
         return mask if 13 <= len(digits) <= 19 and _luhn(digits) else m.group(0)
 
-    return _CARD_RE.sub(_card, out)
+    return scrub_secrets(_CARD_RE.sub(_card, out), mask)
 
 
 def has_secret(text: str) -> bool:

@@ -293,23 +293,30 @@ class McpTool:
         servers_fn: Callable[[], dict[str, dict[str, Any]]],
         http: HttpFn = _default_http,
         timeout: float = 20.0,
+        is_enabled: Callable[[str], bool] | None = None,
     ) -> None:
         self._servers_fn = servers_fn
         self._http = http
         self._timeout = timeout
+        self._is_enabled = is_enabled
 
     @property
     def actions(self) -> frozenset[str]:
         return MCP_ACTIONS
 
     def specs(self) -> dict[str, McpServerSpec]:
+        if self._is_enabled is not None and not self._is_enabled("mcp"):
+            return {}
         raw = self._servers_fn() or {}
         out: dict[str, McpServerSpec] = {}
         for name, cfg in raw.items():
             if isinstance(cfg, dict):
                 spec = McpServerSpec.from_dict(str(name), cfg)
-                if spec.enabled and (spec.command or spec.url):
-                    out[spec.name] = spec
+                if not spec.enabled or not (spec.command or spec.url):
+                    continue
+                if self._is_enabled is not None and not self._is_enabled(f"mcp:{spec.name}"):
+                    continue
+                out[spec.name] = spec
         return out
 
     def _open(self, spec: McpServerSpec):

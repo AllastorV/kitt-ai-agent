@@ -6,7 +6,7 @@ import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from kitt.core.secret_store import is_protected, protect, protect_fields, unprotect, unprotect_fields
+from kitt.core.secret_store import is_protected, protect, protect_fields, register_secrets, unprotect, unprotect_fields
 
 _SAVE_LOCK = threading.Lock()
 
@@ -131,6 +131,7 @@ class KittConfig:
     everything_enabled: bool = True
     everything_path: str = ""
     cdp_port: int = 9222
+    disabled_services: list[str] = field(default_factory=list)
 
 
 def _protect_mcp(servers: object) -> dict[str, dict[str, object]]:
@@ -172,10 +173,30 @@ def _unprotect_mcp(servers: object) -> tuple[dict[str, dict[str, object]], bool]
     return out, had_plain
 
 
+def collect_secrets(cfg: KittConfig) -> list[str]:
+    values: list[str] = []
+    for key in SECRET_FIELDS:
+        val = getattr(cfg, key, "")
+        if isinstance(val, str) and val:
+            values.append(val)
+    if isinstance(cfg.mcp_servers, dict):
+        for entry in cfg.mcp_servers.values():
+            if not isinstance(entry, dict):
+                continue
+            for bag in ("env", "headers"):
+                if isinstance(entry.get(bag), dict):
+                    for v in entry[bag].values():
+                        if isinstance(v, str) and v:
+                            values.append(v)
+    return values
+
+
 def load_config(path: Path | None = None) -> KittConfig:
     target = path or default_config_path()
     if not target.exists():
-        return KittConfig()
+        cfg = KittConfig()
+        register_secrets(collect_secrets(cfg))
+        return cfg
     raw = json.loads(target.read_text(encoding="utf-8"))
     defaults = asdict(KittConfig())
     merged = {k: raw.get(k, v) for k, v in defaults.items()}
@@ -187,6 +208,7 @@ def load_config(path: Path | None = None) -> KittConfig:
     mcp_clean, mcp_plain = _unprotect_mcp(decrypted.get("mcp_servers"))
     decrypted["mcp_servers"] = mcp_clean
     cfg = KittConfig(**decrypted)
+    register_secrets(collect_secrets(cfg))
     if (had_plain or mcp_plain) and not had_corrupt:
         try:
             save_config(cfg, target)
@@ -197,6 +219,7 @@ def load_config(path: Path | None = None) -> KittConfig:
 
 def save_config(cfg: KittConfig, path: Path | None = None) -> None:
     target = path or default_config_path()
+    register_secrets(collect_secrets(cfg))
     stored = protect_fields(asdict(cfg), SECRET_FIELDS)
     stored["mcp_servers"] = _protect_mcp(stored.get("mcp_servers"))
     payload = json.dumps(stored, indent=2, ensure_ascii=False)

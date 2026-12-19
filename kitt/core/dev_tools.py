@@ -593,12 +593,15 @@ class ExternalTasksTool:
 
     def _configured(self) -> list[str]:
         cfg = self._settings_fn() or {}
+        disabled = set(cfg.get("disabled") or ())
+        if "tasks" in disabled:
+            return []
         out = []
-        if cfg.get("notion_token") and cfg.get("notion_database_id"):
+        if cfg.get("notion_token") and cfg.get("notion_database_id") and "tasks:notion" not in disabled:
             out.append("notion")
-        if cfg.get("linear_api_key"):
+        if cfg.get("linear_api_key") and "tasks:linear" not in disabled:
             out.append("linear")
-        if cfg.get("todoist_token"):
+        if cfg.get("todoist_token") and "tasks:todoist" not in disabled:
             out.append("todoist")
         return out
 

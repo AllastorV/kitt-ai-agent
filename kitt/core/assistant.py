@@ -41,6 +41,47 @@ WAIT_LIMIT_S = 30.0
 WAIT_FOR_S = 10.0
 WAIT_POLL_S = 0.4
 
+_SERVICE_FOR_ACTION: dict[str, tuple[str, str]] = {
+    "mcp_servers": ("mcp", "MCP"),
+    "mcp_tools": ("mcp", "MCP"),
+    "mcp_call": ("mcp", "MCP"),
+    "obs_status": ("obs", "OBS Studio"),
+    "obs_record_start": ("obs", "OBS Studio"),
+    "obs_record_stop": ("obs", "OBS Studio"),
+    "obs_scene": ("obs", "OBS Studio"),
+    "obs_replay_save": ("obs", "OBS Studio"),
+    "blender_render": ("blender", "Blender"),
+    "blender_export": ("blender", "Blender"),
+    "blender_camera": ("blender", "Blender"),
+    "ae_render": ("adobe", "After Effects / Premiere"),
+    "ae_script": ("adobe", "After Effects / Premiere"),
+    "premiere_backup": ("adobe", "After Effects / Premiere"),
+    "premiere_open": ("adobe", "After Effects / Premiere"),
+    "ytdlp_audio": ("ytdlp", "yt-dlp"),
+    "ytdlp_video": ("ytdlp", "yt-dlp"),
+    "ytdlp_scenes": ("ytdlp", "yt-dlp"),
+    "gh_prs": ("github", "GitHub"),
+    "gh_issues": ("github", "GitHub"),
+    "gh_runs": ("github", "GitHub"),
+    "gh_release": ("github", "GitHub"),
+    "gmail_unread": ("gmail", "Gmail"),
+    "gmail_search": ("gmail", "Gmail"),
+    "gmail_draft": ("gmail", "Gmail"),
+    "gmail_send": ("gmail", "Gmail"),
+    "spotify_now": ("spotify", "Spotify"),
+    "spotify_play": ("spotify", "Spotify"),
+    "spotify_queue": ("spotify", "Spotify"),
+    "spotify_playlist": ("spotify", "Spotify"),
+    "discord_send": ("discord", "Discord"),
+    "tasks_external_list": ("tasks", "Tasks"),
+    "tasks_external_add": ("tasks", "Tasks"),
+    "everything_find": ("everything", "Everything"),
+    "cdp_tabs": ("cdp", "Browser CDP"),
+    "cdp_switch": ("cdp", "Browser CDP"),
+    "cdp_read": ("cdp", "Browser CDP"),
+    "cdp_fill": ("cdp", "Browser CDP"),
+}
+
 
 def _join(parts: list[str]) -> str:
     return " ".join(p for p in parts if p).strip()
@@ -69,6 +110,7 @@ class AssistantActions:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] | None = None,
         tools: list[Any] | None = None,
+        service_enabled: Callable[[str], bool] | None = None,
     ) -> None:
         self.windows = windows
         self.settings = settings
@@ -96,8 +138,20 @@ class AssistantActions:
         self._paused = False
         self.missed_target = False
         self.tools: dict[str, Any] = {}
+        self._service_enabled = service_enabled
         for tool in tools or []:
             self.add_tool(tool)
+
+    def _disabled_message(self, action: str) -> str:
+        if self._service_enabled is None:
+            return ""
+        pair = _SERVICE_FOR_ACTION.get(action)
+        if pair is None:
+            return ""
+        service_id, label = pair
+        if not self._service_enabled(service_id):
+            return t("{name} servisi kapalı. Servisler panelinden açabilirsin.", name=label)
+        return ""
 
     def add_tool(self, tool: Any) -> None:
         for action in tool.actions:
@@ -134,6 +188,8 @@ class AssistantActions:
         return classify_name(name) if name else UNKNOWN
 
     async def gate(self, action: str, arg: str) -> tuple[str, bool]:
+        if self._disabled_message(action):
+            return "", False
         if action in POWER_ACTIONS:
             return self.settings.describe(action), False
         if action == "badge_click":
@@ -301,6 +357,9 @@ class AssistantActions:
             if action in FLOW_ACTIONS:
                 return await self._flow(action, arg)
             if action in self.tools:
+                blocked = self._disabled_message(action)
+                if blocked:
+                    return False, blocked
                 run = self.tools[action].run
                 if inspect.iscoroutinefunction(run):
                     return await run(action, arg)
