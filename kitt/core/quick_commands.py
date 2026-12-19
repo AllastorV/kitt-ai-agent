@@ -51,7 +51,41 @@ _FIXED: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"^sayfa yukari$|^page up$", "pageup"),
         (r"^(?:en (?:alta|asagiya|sona)|sayfanin (?:sonuna|altina)) (?:in|git)\w*$|^(?:scroll to|go to) (?:the )?bottom$", "ctrl+end"),
         (r"^(?:en (?:uste|basa|yukariya)|sayfanin (?:basina|ustune)) (?:cik|git|don)\w*$|^(?:scroll to|go to) (?:the )?top$", "ctrl+home"),
+        (r"^adres cubugu\w*(?: (?:sec|odaklan|git)\w*)?$|^(?:focus |select )?(?:the )?address bar$", "ctrl+l"),
+        (r"^sayfada ara\w*$|^find on (?:this )?page$", "ctrl+f"),
+        (r"^son sekme\w*(?: (?:gec|git)\w*)?$|^(?:(?:go|switch) to (?:the )?)?last tab$", "ctrl+9"),
+        (r"^uygulama degistir\w*$|^switch apps?$", "alt+tab"),
+        (r"^satir basi(?:na)?(?: git\w*)?$|^start of (?:the )?line$", "home"),
+        (r"^satir sonu(?:na)?(?: git\w*)?$|^end of (?:the )?line$", "end"),
+        (r"^satir basina kadar sec\w*$|^select to (?:the )?start of (?:the )?line$", "shift+home"),
+        (r"^satir sonuna kadar sec\w*$|^select to (?:the )?end of (?:the )?line$", "shift+end"),
+        (r"^onceki kelimeyi sec\w*$|^select (?:the )?previous word$", "ctrl+shift+left"),
+        (r"^sonraki kelimeyi sec\w*$|^select (?:the )?next word$", "ctrl+shift+right"),
+        (r"^kalin(?: yap\w*)?$|^bold(?: (?:the )?(?:selection|selected text))?$", "ctrl+b"),
+        (r"^italik(?: yap\w*)?$|^italicize(?: (?:the )?(?:selection|selected text))?$", "ctrl+i"),
+        (r"^altini ciz\w*$|^underline(?: (?:the )?(?:selection|selected text))?$", "ctrl+u"),
     )
+)
+_TAB_NUM = (
+    re.compile(r"^(?:(?:go|switch) to )?tab ([1-9])$"),
+    re.compile(r"^sekme ([1-9])$"),
+    re.compile(r"^([1-9])(?: inci| uncu| nci| ncu)? sekme\w*(?: (?:gec|git)\w*)?$"),
+)
+_DOUBLE_CLICK = re.compile(r"^cift tikla\w*$|^double[ -]?click$")
+_RIGHT_CLICK = re.compile(r"^sag tikla\w*$|^right[ -]?click$")
+_LABEL = re.compile(r"^\s*(?:(?:hey\s+)?(?:kitt|karr)[,\s]+)?(?:l[üu]tfen\s+|please\s+)?(?:etiket|label)[:\s]+(.+?)\s*$", re.I | re.S)
+_POINT = (
+    re.compile(r"^(.+?) (?:goster\w*|nerede)$"),
+    re.compile(r"^point (?:to |at )?(?:the )?(.+)$"),
+)
+_SCROLL_AMT = (
+    re.compile(r"^scroll (down|up) (\d+)$"),
+    re.compile(r"^(\d+) tik (asagi|yukari)(?: kaydir\w*)?$"),
+)
+_SCROLL_SMALL = (
+    re.compile(r"^scroll (down|up) a (?:bit|little)(?: more)?$"),
+    re.compile(r"^(?:sayfayi )?biraz (asagi|yukari)(?: dogru)?(?: (?:kaydir|in|cik)\w*)?$"),
+    re.compile(r"^(?:sayfayi )?(asagi|yukari) (?:dogru )?(?:kaydir|in|cik)\w* biraz$"),
 )
 _SCROLL = (
     re.compile(r"^(?:sayfayi )?(?:biraz )?(?:daha )?(asagi|yukari) (?:dogru )?(?:kaydir|in|cik)\w*(?: biraz)?$"),
@@ -152,12 +186,23 @@ class QuickCommands:
             body = typed.group(1).strip()
             body = body[:-1] if body.endswith(".") and not body.endswith("..") else body
             return QuickMatch([("type_text", body)])
+        labeled = _LABEL.match(text or "")
+        if labeled and labeled.group(1).strip():
+            return QuickMatch([("screen_label", labeled.group(1).strip())])
         phrase = normalize(text)
         if not phrase or len(phrase) > 80:
             return None
         found = self._scroll(phrase)
         if found is not None:
             return found
+        if _DOUBLE_CLICK.match(phrase):
+            return QuickMatch([("mouse_double_click", "")])
+        if _RIGHT_CLICK.match(phrase):
+            return QuickMatch([("mouse_right_click", "")])
+        for pattern in _TAB_NUM:
+            hit = pattern.match(phrase)
+            if hit:
+                return QuickMatch([("key_combo", f"ctrl+{hit.group(1)}")])
         for pattern, combo in _FIXED:
             if pattern.match(phrase):
                 return QuickMatch([("key_combo", combo)])
@@ -179,6 +224,12 @@ class QuickCommands:
                 combo = parse_keys(hit.group(1))
                 if combo:
                     return QuickMatch([("key_combo", combo)])
+        for pattern in _POINT:
+            hit = pattern.match(phrase)
+            if hit:
+                target = hit.group(1).strip()
+                if target and len(target) <= 60 and not number_word(target):
+                    return QuickMatch([("ui_point", target)], fallback=True)
         for pattern in _UI_CLICK:
             hit = pattern.match(phrase)
             if hit:
@@ -193,6 +244,18 @@ class QuickCommands:
             if last is None or self.clock() - last[0] > FOLLOW_UP_S:
                 return None
             return QuickMatch([("scroll", last[1])])
+        for pattern in _SCROLL_AMT:
+            hit = pattern.match(phrase)
+            if hit:
+                g1, g2 = hit.group(1), hit.group(2)
+                direction, count = (g1, int(g2)) if g2.isdigit() else (g2, int(g1))
+                if 1 <= count <= 15:
+                    return QuickMatch([("scroll", f"{'down' if direction in ('asagi', 'down') else 'up'} {count}")])
+        for pattern in _SCROLL_SMALL:
+            hit = pattern.match(phrase)
+            if hit:
+                word = hit.group(1)
+                return QuickMatch([("scroll", f"{'down' if word in ('asagi', 'down') else 'up'} 1")])
         for pattern in _SCROLL:
             hit = pattern.match(phrase)
             if hit:

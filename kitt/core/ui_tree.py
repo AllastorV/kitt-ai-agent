@@ -19,9 +19,16 @@ _ROLE_NAMES = {
     50011: "menuitem", 50013: "radio", 50019: "tab", 50024: "treeitem", 50031: "splitbutton",
 }
 _SUFFIX_WORDS = (
-    "butonuna", "butonu", "butona", "buton", "dugmesine", "dugmesi", "dugmeye", "dugme", "sekmesine", "sekmesi",
-    "sekmeye", "linkine", "linki", "baglantisina", "baglantisi", "simgesine", "simgesi", "menusune", "menusu",
-    "kutusuna", "kutusu", "ogesine", "ogesi", "button", "tab", "link", "icon", "menu", "item", "checkbox", "box",
+    "butonuna", "butonunu", "butonu", "butona", "buton",
+    "dugmesine", "dugmesini", "dugmesi", "dugmeye", "dugme",
+    "sekmesine", "sekmesini", "sekmesi", "sekmeye",
+    "linkine", "linkini", "linki",
+    "baglantisina", "baglantisini", "baglantisi",
+    "simgesine", "simgesini", "simgesi",
+    "menusune", "menusunu", "menusu",
+    "kutusuna", "kutusunu", "kutusu",
+    "ogesine", "ogesini", "ogesi",
+    "button", "tab", "link", "icon", "menu", "item", "checkbox", "box",
 )
 _CASE_TAILS = ("ya", "ye", "na", "ne", "a", "e", "yi", "yu", "i", "u")
 

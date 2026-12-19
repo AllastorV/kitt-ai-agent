@@ -27,7 +27,7 @@ from kitt.core.windows import WINDOW_ACTIONS, WindowControl
 
 _LOG = logging.getLogger("kitt.assistant")
 Runner = Callable[[str, str], Awaitable[tuple[bool, str]]]
-UI_ACTIONS = frozenset({"ui_click", "badges_show", "badges_hide", "badge_click"})
+UI_ACTIONS = frozenset({"ui_click", "ui_point", "badges_show", "badges_hide", "badge_click"})
 ASSISTANT_ACTIONS = (
     WINDOW_ACTIONS | SETTINGS_ACTIONS | ROUTINE_ACTIONS | REMINDER_ACTIONS | HA_ACTIONS | SCREEN_ACTIONS
     | UI_ACTIONS | FLOW_ACTIONS
@@ -36,7 +36,7 @@ MAX_STEPS = 6
 POINTER_ACTIONS = frozenset({"ui_click", "badge_click"})
 GUARDED_ACTIONS = INPUT_ACTIONS | POINTER_ACTIONS
 CONTROL_ACTIONS = WINDOW_ACTIONS | GUARDED_ACTIONS
-TREE_ACTIONS = frozenset({"ui_click", "badges_show", "badge_click", "wait_for", "expect"})
+TREE_ACTIONS = frozenset({"ui_click", "ui_point", "badges_show", "badge_click", "wait_for", "expect"})
 WAIT_LIMIT_S = 30.0
 WAIT_FOR_S = 10.0
 WAIT_POLL_S = 0.4
@@ -125,9 +125,9 @@ class AssistantActions:
     async def _input_effect(self, action: str, arg: str) -> str:
         if action == "key_combo":
             return classify_keys(arg, self._app())
-        if action == "type_text":
+        if action in ("type_text", "paste_text"):
             return classify_text(arg, self._app())
-        if action == "scroll":
+        if action in ("scroll", "mouse_hover", "screen_label"):
             return SAFE
         point = self.screen.point_of(arg) if self.screen is not None else None
         name = await self.ui.name_at(*point) if point is not None else ""
@@ -391,6 +391,8 @@ class AssistantActions:
             return await self.screen.look(arg)
         if action == "screenshot_save":
             return await asyncio.to_thread(self.screen.save)
+        if action == "screen_label":
+            return self.screen.show_label(arg)
         problem = self.screen.validate_input(action, arg)
         if problem:
             return False, problem
@@ -445,6 +447,10 @@ class AssistantActions:
         if control is None:
             self.missed_target = True
             return False, t("Ekranda \"{name}\" diye bir şey bulamadım.", name=arg)
+        if action == "ui_point":
+            if self.screen is not None:
+                self.screen.point_at(*control.center)
+            return True, t("\"{name}\" burada.", name=control.name)
         return await self._press(control)
 
     async def _flow(self, action: str, arg: str) -> tuple[bool, str]:

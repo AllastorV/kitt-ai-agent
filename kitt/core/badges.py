@@ -6,10 +6,25 @@ from typing import Callable
 
 from kitt.core.ui_tree import Control, ranked
 
-MAX_BADGES = 40
+MAX_BADGES = 48
 BADGE_SECONDS = 20.0
+MIN_BADGE_GAP_PX = 26
 
 Marks = list[tuple[int, tuple[int, int, int, int]]]
+
+
+def spread(controls: list[Control], limit: int = MAX_BADGES, gap: int = MIN_BADGE_GAP_PX) -> list[Control]:
+    out: list[Control] = []
+    placed: list[tuple[int, int]] = []
+    for control in ranked(controls, limit * 2):
+        x, y = control.rect[0], control.rect[1]
+        if any(abs(x - px) < gap and abs(y - py) < gap for px, py in placed):
+            continue
+        placed.append((x, y))
+        out.append(control)
+        if len(out) >= limit:
+            break
+    return out
 
 
 @dataclass
@@ -30,7 +45,7 @@ class BadgeBoard:
         return self._board is not None and self._clock() < self._board.expires
 
     def show(self, controls: list[Control], window: int) -> int:
-        picked = ranked(controls, MAX_BADGES)
+        picked = spread(controls, MAX_BADGES)
         if not picked:
             self.hide()
             return 0

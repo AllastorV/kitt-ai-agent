@@ -12,18 +12,29 @@ from typing import Awaitable, Callable
 
 from kitt.core.i18n import t
 
-SCREEN_ACTIONS = frozenset({"screen_look", "screenshot_save", "mouse_click", "type_text", "key_combo", "scroll"})
-INPUT_ACTIONS = frozenset({"mouse_click", "type_text", "key_combo", "scroll"})
+INPUT_ACTIONS = frozenset({
+    "mouse_click", "mouse_double_click", "mouse_right_click", "mouse_hover", "mouse_drag",
+    "type_text", "paste_text", "key_combo", "scroll",
+})
+SCREEN_ACTIONS = INPUT_ACTIONS | frozenset({"screen_look", "screenshot_save", "screen_label"})
 SCROLL_DIRECTIONS = ("up", "down", "left", "right")
 WHEEL_STEP = 120
 WHEEL_NOTCHES = 3
+MAX_WHEEL_NOTCHES = 15
 ALLOW_WINDOW_S = 300.0
+_SMALL_WORDS = frozenset({"small", "bit", "little", "biraz", "az"})
+_EXTENDED_VK = frozenset({0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E})
 
 _VK = {
-    "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B,
-    "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "backspace": 0x08,
+    "ctrl": 0x11, "control": 0x11, "primary": 0x11, "cmd": 0x11, "command": 0x11,
+    "shift": 0x10, "alt": 0x12, "win": 0x5B, "meta": 0x5B, "super": 0x5B,
+    "enter": 0x0D, "return": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "backspace": 0x08,
     "delete": 0x2E, "del": 0x2E, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
-    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "plus": 0xBB, "minus": 0xBD,
+    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    "plus": 0xBB, "=": 0xBB, "equal": 0xBB, "equals": 0xBB,
+    "minus": 0xBD, "-": 0xBD, "dash": 0xBD,
+    ",": 0xBC, "comma": 0xBC, ".": 0xBE, "period": 0xBE, "dot": 0xBE,
+    "/": 0xBF, "slash": 0xBF, "[": 0xDB, "]": 0xDD,
     **{f"f{i}": 0x6F + i for i in range(1, 13)},
 }
 
@@ -107,6 +118,32 @@ def parse_point(arg: str) -> tuple[float, float]:
     return float(nums[0]), float(nums[1])
 
 
+def parse_drag(arg: str) -> tuple[tuple[float, float], tuple[float, float]]:
+    nums = re.findall(r"-?\d+(?:\.\d+)?", arg or "")
+    if len(nums) != 4:
+        raise ValueError(arg)
+    return (float(nums[0]), float(nums[1])), (float(nums[2]), float(nums[3]))
+
+
+def parse_scroll(arg: str) -> tuple[str, int]:
+    parts = (arg or "down").strip().lower().split()
+    if not parts or parts[0] not in SCROLL_DIRECTIONS:
+        raise ValueError(arg)
+    direction = parts[0]
+    if len(parts) == 1:
+        return direction, WHEEL_NOTCHES
+    if len(parts) > 2:
+        raise ValueError(arg)
+    amount = parts[1]
+    if amount in _SMALL_WORDS:
+        return direction, 1
+    if amount.isdigit():
+        value = int(amount)
+        if 1 <= value <= MAX_WHEEL_NOTCHES:
+            return direction, value
+    raise ValueError(arg)
+
+
 def parse_combo(arg: str) -> list[int]:
     keys = [k.strip().lower() for k in re.split(r"[+\s]+", arg or "") if k.strip()]
     codes = []
@@ -126,17 +163,68 @@ class Win32Input:
     def __init__(self, stop: Callable[[], bool] = lambda: False) -> None:
         self._stop = stop
 
-    def click(self, x: int, y: int) -> None:
+    def _pin(self, x: int, y: int) -> None:
+        from ctypes import wintypes
+
+        rect = wintypes.RECT(x, y, x + 1, y + 1)
+        ctypes.windll.user32.ClipCursor(ctypes.byref(rect))
+
+    def _unpin(self) -> None:
+        ctypes.windll.user32.ClipCursor(None)
+
+    def _button_click(self, x: int | None, y: int | None, down: int, up: int, count: int = 1) -> None:
+        user32 = ctypes.windll.user32
+        user32.SetProcessDPIAware()
+        back = self._cursor() if x is not None and y is not None else None
+        if x is not None and y is not None:
+            user32.SetCursorPos(x, y)
+            self._pin(x, y)
+        try:
+            for i in range(count):
+                user32.mouse_event(down, 0, 0, 0, 0)
+                user32.mouse_event(up, 0, 0, 0, 0)
+                if i + 1 < count:
+                    time.sleep(0.05)
+        finally:
+            if x is not None and y is not None:
+                self._unpin()
+                if back is not None:
+                    user32.SetCursorPos(*back)
+
+    def click(self, x: int | None = None, y: int | None = None) -> None:
+        self._button_click(x, y, 0x0002, 0x0004, 1)
+
+    def double_click(self, x: int | None = None, y: int | None = None) -> None:
+        self._button_click(x, y, 0x0002, 0x0004, 2)
+
+    def right_click(self, x: int | None = None, y: int | None = None) -> None:
+        self._button_click(x, y, 0x0008, 0x0010, 1)
+
+    def hover(self, x: int, y: int) -> None:
+        user32 = ctypes.windll.user32
+        user32.SetProcessDPIAware()
+        user32.SetCursorPos(x, y)
+
+    def drag(self, x1: int, y1: int, x2: int, y2: int, steps: int = 12) -> None:
         user32 = ctypes.windll.user32
         user32.SetProcessDPIAware()
         back = self._cursor()
-        user32.SetCursorPos(x, y)
+        user32.SetCursorPos(x1, y1)
         user32.mouse_event(0x0002, 0, 0, 0, 0)
-        user32.mouse_event(0x0004, 0, 0, 0, 0)
-        if back is not None:
-            user32.SetCursorPos(*back)
+        try:
+            for i in range(1, max(1, steps) + 1):
+                if self._stop():
+                    break
+                nx = round(x1 + (x2 - x1) * i / steps)
+                ny = round(y1 + (y2 - y1) * i / steps)
+                user32.SetCursorPos(nx, ny)
+                time.sleep(0.01)
+        finally:
+            user32.mouse_event(0x0004, 0, 0, 0, 0)
+            if back is not None:
+                user32.SetCursorPos(*back)
 
-    def scroll(self, direction: str) -> None:
+    def scroll(self, direction: str, notches: int = WHEEL_NOTCHES) -> None:
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32
@@ -146,7 +234,7 @@ class Win32Input:
         hwnd = user32.GetForegroundWindow()
         if hwnd and user32.GetWindowRect(hwnd, ctypes.byref(rect)):
             user32.SetCursorPos((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
-        amount = WHEEL_STEP * WHEEL_NOTCHES
+        amount = WHEEL_STEP * max(1, min(MAX_WHEEL_NOTCHES, notches))
         if direction in ("left", "right"):
             user32.mouse_event(0x1000, 0, 0, amount if direction == "right" else -amount, 0)
         else:
@@ -166,9 +254,85 @@ class Win32Input:
     def keys(self, codes: list[int]) -> None:
         user32 = ctypes.windll.user32
         for code in codes:
-            user32.keybd_event(code, 0, 0, 0)
+            flags = 0x0001 if code in _EXTENDED_VK else 0
+            user32.keybd_event(code, 0, flags, 0)
         for code in reversed(codes):
-            user32.keybd_event(code, 0, 2, 0)
+            flags = (0x0001 if code in _EXTENDED_VK else 0) | 0x0002
+            user32.keybd_event(code, 0, flags, 0)
+
+    @staticmethod
+    def _read_clipboard() -> tuple[bool, str | None]:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        if not user32.OpenClipboard(None):
+            return False, None
+        try:
+            if not user32.IsClipboardFormatAvailable(13):
+                return True, None
+            handle = user32.GetClipboardData(13)
+            if not handle:
+                return True, None
+            ptr = kernel32.GlobalLock(handle)
+            if not ptr:
+                return False, None
+            try:
+                return True, ctypes.wstring_at(ptr)
+            finally:
+                kernel32.GlobalUnlock(handle)
+        finally:
+            user32.CloseClipboard()
+
+    @staticmethod
+    def _write_clipboard(text: str | None) -> bool:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+        if not user32.OpenClipboard(None):
+            return False
+        try:
+            user32.EmptyClipboard()
+            if text is None:
+                return True
+            data = (text + "\x00").encode("utf-16-le")
+            handle = kernel32.GlobalAlloc(0x0002, len(data))
+            if not handle:
+                return False
+            ptr = kernel32.GlobalLock(handle)
+            if not ptr:
+                return False
+            try:
+                ctypes.memmove(ptr, data, len(data))
+            finally:
+                kernel32.GlobalUnlock(handle)
+            return bool(user32.SetClipboardData(13, handle))
+        finally:
+            user32.CloseClipboard()
+
+    def paste_text(self, text: str) -> None:
+        ok, previous = self._read_clipboard()
+        if not ok:
+            self.type_text(text)
+            return
+        if not self._write_clipboard(text):
+            self.type_text(text)
+            return
+        try:
+            self.keys(parse_combo("ctrl+v"))
+            time.sleep(0.08)
+        finally:
+            ok_now, current = self._read_clipboard()
+            if ok_now and current == text:
+                self._write_clipboard(previous)
 
     def type_text(self, text: str) -> None:
         for ch in text:
@@ -218,6 +382,7 @@ class ScreenControl:
         capture_guard: Callable[[bool], None] = lambda hidden: None,
         on_point: Callable[[int, int], None] = lambda x, y: None,
         point_delay: float = 0.0,
+        on_label: Callable[[str], None] = lambda text: None,
     ) -> None:
         self.consent = ScreenConsent()
         self._ask = ask_consent
@@ -229,6 +394,7 @@ class ScreenControl:
         self._map: ScreenMap | None = None
         self._on_point = on_point
         self._point_delay = point_delay
+        self._on_label = on_label
 
     async def consented(self) -> bool:
         if self.consent.allowed():
@@ -275,23 +441,41 @@ class ScreenControl:
     def describe_input(self, action: str, arg: str) -> str:
         if action == "mouse_click":
             return t("ekranda {point} noktasına tıklamak", point=arg.strip())
-        if action == "type_text":
+        if action == "mouse_double_click":
+            return t("ekranda {point} noktasına çift tıklamak", point=arg.strip()) if arg.strip() else t("çift tıklamak")
+        if action == "mouse_right_click":
+            return t("ekranda {point} noktasına sağ tıklamak", point=arg.strip()) if arg.strip() else t("sağ tıklamak")
+        if action == "mouse_hover":
+            return t("imleci {point} noktasına götürmek", point=arg.strip())
+        if action == "mouse_drag":
+            return t("ekranda sürüklemek: {span}", span=arg.strip())
+        if action in ("type_text", "paste_text"):
             return t("şu metni yazmak: {text}", text=arg[:80])
         if action == "scroll":
             return t("ekranı kaydırmak")
+        if action == "screen_label":
+            return t("ekranda etiket göstermek")
         return t("{keys} tuşlarına basmak", keys=arg.strip())
 
     def validate_input(self, action: str, arg: str) -> str:
         try:
-            if action == "mouse_click":
+            if action in ("mouse_click", "mouse_hover"):
                 if self._map is None:
                     return t("Tıklamadan önce ekrana bakmam gerekiyor.")
                 parse_point(arg)
+            elif action in ("mouse_double_click", "mouse_right_click"):
+                if arg.strip():
+                    if self._map is None:
+                        return t("Tıklamadan önce ekrana bakmam gerekiyor.")
+                    parse_point(arg)
+            elif action == "mouse_drag":
+                if self._map is None:
+                    return t("Tıklamadan önce ekrana bakmam gerekiyor.")
+                parse_drag(arg)
             elif action == "key_combo":
                 parse_combo(arg)
             elif action == "scroll":
-                if (arg or "down").strip().lower() not in SCROLL_DIRECTIONS:
-                    return t("Bu girdiyi anlayamadım.")
+                parse_scroll(arg)
             elif not arg:
                 return t("Yazılacak metin boş.")
         except ValueError:
@@ -299,19 +483,32 @@ class ScreenControl:
         return ""
 
     def point_of(self, arg: str) -> tuple[int, int] | None:
-        if self._map is None:
+        if self._map is None or not (arg or "").strip():
             return None
         try:
             return self._map.to_screen(*parse_point(arg))
         except ValueError:
             return None
 
-    def click_at(self, x: int, y: int) -> None:
-        backend = self._input or Win32Input()
+    def point_at(self, x: int, y: int) -> None:
         try:
             self._on_point(x, y)
         except Exception:
             pass
+
+    def show_label(self, text: str) -> tuple[bool, str]:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return False, t("Etiket metni boş.")
+        try:
+            self._on_label(cleaned)
+        except Exception:
+            pass
+        return True, ""
+
+    def click_at(self, x: int, y: int) -> None:
+        backend = self._input or Win32Input()
+        self.point_at(x, y)
         if self._point_delay:
             time.sleep(self._point_delay)
         backend.click(x, y)
@@ -320,10 +517,48 @@ class ScreenControl:
         backend = self._input or Win32Input()
         if action == "mouse_click":
             self.click_at(*self._map.to_screen(*parse_point(arg)))
+        elif action == "mouse_double_click":
+            if arg.strip():
+                pt = self._map.to_screen(*parse_point(arg))
+                self.point_at(*pt)
+                if self._point_delay:
+                    time.sleep(self._point_delay)
+                backend.double_click(*pt)
+            else:
+                backend.double_click()
+        elif action == "mouse_right_click":
+            if arg.strip():
+                pt = self._map.to_screen(*parse_point(arg))
+                self.point_at(*pt)
+                if self._point_delay:
+                    time.sleep(self._point_delay)
+                backend.right_click(*pt)
+            else:
+                backend.right_click()
+        elif action == "mouse_hover":
+            pt = self._map.to_screen(*parse_point(arg))
+            self.point_at(*pt)
+            backend.hover(*pt)
+        elif action == "mouse_drag":
+            p1, p2 = parse_drag(arg)
+            s1, s2 = self._map.to_screen(*p1), self._map.to_screen(*p2)
+            self.point_at(*s1)
+            backend.drag(*s1, *s2)
         elif action == "scroll":
-            backend.scroll((arg or "down").strip().lower())
+            direction, notches = parse_scroll(arg)
+            try:
+                backend.scroll(direction, notches)
+            except TypeError:
+                backend.scroll(direction)
         elif action == "key_combo":
             backend.keys(parse_combo(arg))
+        elif action == "paste_text":
+            if hasattr(backend, "paste_text"):
+                backend.paste_text(arg)
+            else:
+                backend.type_text(arg)
+        elif action == "screen_label":
+            return self.show_label(arg)
         else:
             backend.type_text(arg)
         return True, ""

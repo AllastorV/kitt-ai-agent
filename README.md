@@ -50,6 +50,12 @@ Press the mic hotkey and speak; after five quiet seconds the mic closes by itsel
 
 <img src="media/demo-voice.gif" alt="The user asks for a route and system status; K.I.T.T. replies and opens the map and system panels" width="100%">
 
+### Control your PC by voice
+
+An open-source Windows desktop control agent: K.I.T.T. reads the active window's UI Automation tree locally, numbers clickable controls without overlapping badges, highlights targets before acting, asks for confirmation on sensitive actions, and shows a multi-monitor DPI-aware control frame with instant **Esc** stop. Click, double-click, right-click, hover, drag, scroll, type, paste without losing your clipboard, point without clicking, arrange windows or run saved routines — locally by voice or text.
+
+<img src="media/demo-pc-control.gif" alt="K.I.T.T. numbers UI controls on screen, asks before clicking Settings, points to Export, and types Release v2 while showing the red control border" width="100%">
+
 ### Hand work to your coding agents
 
 K.I.T.T. writes a clean, persona-free task for Claude Code, Codex or Antigravity, tracks it in the task panel, tells you when it is done and opens the diff.
@@ -88,7 +94,7 @@ K.I.T.T. and K.A.R.R. drive along your taskbar, show off, pick fights and react 
 | **Caption bar** | Your words, then the reply, typed out in one bar at the top of the screen. Toggle it from the tray or Settings. |
 | **Taskbar pets** | Pixel-art K.I.T.T. and K.A.R.R. cars with 30 animations, fights, and mouse interactions. |
 | **Remote control** | Talk to it from your phone over Telegram, by text or voice message. |
-| **Desktop control** | Media keys, volume, lock, open apps and URLs, clipboard, screenshots ("look at my screen"). |
+| **Desktop control** | UI Automation clicks, numbered control badges, point-without-clicking, double/right click, hover, drag, safe clipboard paste, browser & text shortcuts, window tiling, multi-monitor DPI overlay, risk-based approvals, Esc emergency stop and screenshots. |
 | **Modes** | Focus mode (holds notifications), party mode (audio-reactive lights), Turbo Boost and an idle scanner. |
 | **PC lighting** | Syncs your case lights through OpenRGB. |
 | **Memory** | Optional Obsidian vault for project context and conversation history. |
@@ -189,6 +195,10 @@ Then press **Ctrl+Alt+K** and talk.
 | "Open this image and rotate it 90 degrees, then crop the left half." | Opens the image panel and edits non-destructively; *save* writes a new file. |
 | "Move the tasks panel to the top right and make it large." | Glides and resizes panels. |
 | "Look at my screen." (Ctrl+Alt+S) | Takes a screenshot and describes it. |
+| "Show numbers." / "Click 2." | Numbers up to 48 UI controls in the active window, previews #2 and clicks once you approve. |
+| "Point to the Export button." / "Label Release v2." | Highlights a control without clicking, or shows a temporary on-screen callout label. |
+| "Address bar." / "Switch to tab 3." / "Scroll down a bit." | Runs local browser, text-editing, mouse and scroll shortcuts with zero model latency. |
+| "Tile all windows." | Arranges open windows in an even grid, or pairs two side by side. |
 | "Start focus mode for 45 minutes." | Holds notifications until the timer ends. |
 | "Party mode, red." | Audio-reactive lights through OpenRGB. |
 | "Switch to K.A.R.R." | Changes persona, colors and voice character. |

@@ -16,6 +16,7 @@ WDA_EXCLUDEFROMCAPTURE = 0x11
 BORDER = 4
 LINGER_MS = 600
 STOPPED_MS = 1200
+LABEL_HOLD_MS = 3500
 
 
 def persona_color(persona: str) -> QColor:
@@ -60,6 +61,7 @@ class ControlOverlay(QWidget):
     _sig_step = pyqtSignal(str)
     _sig_marks = pyqtSignal(list)
     _sig_point = pyqtSignal(int, int)
+    _sig_label = pyqtSignal(str)
 
     def __init__(self) -> None:
         super().__init__(None)
@@ -78,6 +80,7 @@ class ControlOverlay(QWidget):
         self.excluded = False
         self.step = ""
         self.framed = False
+        self.callout = ""
         self._extras: list[_ScreenOverlay] = []
         self.marks: list[tuple[int, tuple[float, float, float, float]]] = []
         self.pointer: tuple[float, float] | None = None
@@ -91,6 +94,9 @@ class ControlOverlay(QWidget):
         self._pointer_timer = QTimer(self)
         self._pointer_timer.setSingleShot(True)
         self._pointer_timer.timeout.connect(self._drop_pointer)
+        self._label_timer = QTimer(self)
+        self._label_timer.setSingleShot(True)
+        self._label_timer.timeout.connect(self._drop_label)
         self._title_font = QFont("Segoe UI Semibold", 11)
         self._hint_font = QFont("Segoe UI", 10)
         self._step_font = QFont("Segoe UI", 10)
@@ -102,6 +108,7 @@ class ControlOverlay(QWidget):
         self._sig_step.connect(self._apply_step)
         self._sig_marks.connect(self._apply_marks)
         self._sig_point.connect(self._apply_point)
+        self._sig_label.connect(self._apply_label)
 
     def set_state(self, active: bool, persona: str) -> None:
         self._sig_state.emit(active, persona)
@@ -117,6 +124,9 @@ class ControlOverlay(QWidget):
 
     def point_to(self, x: int, y: int) -> None:
         self._sig_point.emit(int(x), int(y))
+
+    def show_label(self, text: str) -> None:
+        self._sig_label.emit(str(text))
 
     def _screens(self) -> list[tuple[float, float, float, float, float]]:
         return [
@@ -169,6 +179,21 @@ class ControlOverlay(QWidget):
         self._maybe_hide()
         self._sync_update()
 
+    def _apply_label(self, text: str) -> None:
+        self.callout = text.strip()
+        if self.callout:
+            self._reveal()
+            self._label_timer.start(LABEL_HOLD_MS)
+        else:
+            self._label_timer.stop()
+            self._maybe_hide()
+        self._sync_update()
+
+    def _drop_label(self) -> None:
+        self.callout = ""
+        self._maybe_hide()
+        self._sync_update()
+
     def _reveal(self) -> None:
         self._hide_timer.stop()
         if not self.isVisible():
@@ -180,7 +205,7 @@ class ControlOverlay(QWidget):
                 _exclude_window(pane)
 
     def _maybe_hide(self) -> None:
-        if not self.framed and not self.marks and self.pointer is None:
+        if not self.framed and not self.marks and self.pointer is None and not self.callout:
             self._hide_timer.start(LINGER_MS)
 
     def _apply_step(self, text: str) -> None:
@@ -259,9 +284,25 @@ class ControlOverlay(QWidget):
             self._paint_frame(painter, bounds, color)
             if show_label:
                 self._paint_label(painter, bounds, color)
+        if show_label and self.callout:
+            self._paint_callout(painter, bounds, color)
         self._paint_marks(painter, color, origin)
         self._paint_pointer(painter, color, origin)
         painter.end()
+
+    def _paint_callout(self, painter: QPainter, screen: QRectF, color: QColor) -> None:
+        painter.setFont(self._title_font)
+        text_w = QFontMetrics(self._title_font).horizontalAdvance(self.callout)
+        width = min(screen.width() - 40, text_w + 36)
+        top = screen.top() + (BORDER + 44 if (self.framed or self.stopped) else BORDER + 12)
+        pill = QRectF(screen.center().x() - width / 2, top, width, 34)
+        path = QPainterPath()
+        path.addRoundedRect(pill, 8, 8)
+        painter.fillPath(path, QColor(10, 11, 14, 235))
+        painter.setPen(QPen(color, 1.4))
+        painter.drawPath(path)
+        painter.setPen(QColor(245, 246, 248))
+        painter.drawText(pill.adjusted(14, 0, -14, 0), int(Qt.AlignmentFlag.AlignCenter), self.callout)
 
     def _paint_marks(self, painter: QPainter, color: QColor, origin=None) -> None:
         if not self.marks:

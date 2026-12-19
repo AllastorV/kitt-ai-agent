@@ -177,6 +177,7 @@ class KittApplication:
             capture_guard=self._capture_guard,
             on_point=self._point_overlay,
             point_delay=POINTER_LEAD_S,
+            on_label=self._label_overlay,
         )
         self.inbox = TaskInbox(on_stop=self.control.cancel)
         self.jobs = JobBoard(on_done=self._notify)
@@ -317,6 +318,10 @@ class KittApplication:
     def _point_overlay(self, x: int, y: int) -> None:
         if self._overlay is not None:
             self._overlay.point_to(x, y)
+
+    def _label_overlay(self, text: str) -> None:
+        if self._overlay is not None:
+            self._overlay.show_label(text)
 
     def _show_marks(self, marks: list) -> None:
         if self._overlay is not None:
