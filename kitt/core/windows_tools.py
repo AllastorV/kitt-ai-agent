@@ -21,7 +21,7 @@ from kitt.core.windows import fold
 EVERYTHING_ACTIONS = frozenset({"everything_find"})
 POWERTOYS_ACTIONS = frozenset({"powertoys_run"})
 POWERTOYS_EVENT = r"Local\PowerToysRunInvokeEvent-30f26ad7-d36d-4c0e-ab02-68bb5ff3c4ab"
-POWERTOYS_TITLE = "PowerToys Run"
+POWERTOYS_TITLES = ("PowerToys.PowerLauncher", "PowerToys Run")
 POWERTOYS_WAIT_S = 3.0
 CDP_ACTIONS = frozenset({"cdp_tabs", "cdp_switch", "cdp_read", "cdp_fill"})
 _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
@@ -131,9 +131,9 @@ class EverythingTool:
 
 
 class PowerToysLauncher:
-    def __init__(self, event: str = POWERTOYS_EVENT, title: str = POWERTOYS_TITLE, keyboard: Any = None) -> None:
+    def __init__(self, event: str = POWERTOYS_EVENT, titles: tuple[str, ...] = POWERTOYS_TITLES, keyboard: Any = None) -> None:
         self._event = event
-        self._title = title
+        self._titles = titles
         self._keyboard = keyboard or Win32Input()
 
     def _signal(self, fire: bool) -> bool:
@@ -164,7 +164,7 @@ class PowerToysLauncher:
         user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
         text = ctypes.create_unicode_buffer(64)
         user32.GetWindowTextW(user32.GetForegroundWindow(), text, 64)
-        return text.value == self._title
+        return text.value in self._titles
 
     def clear(self) -> None:
         self._keyboard.keys(parse_combo("ctrl+a"))

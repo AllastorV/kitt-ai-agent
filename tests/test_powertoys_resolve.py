@@ -153,3 +153,22 @@ def test_open_group_shows_every_creative_tool_at_default_size():
     view.grab()
     shown = {payload[0] for _, kind, payload in view._hits if kind == "toggle"}
     assert set(CREATIVE_SERVICES) <= shown and "s9" in shown
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="windows")
+@pytest.mark.parametrize("title, expected", [("PowerToys.PowerLauncher", True), ("PowerToys Run", True), ("PowerToys Run - Notepad", False)])
+def test_launcher_recognises_only_its_own_window(monkeypatch, title, expected):
+    class Call:
+        def __init__(self, run):
+            self.run = run
+
+        def __call__(self, *args):
+            return self.run(*args)
+
+    class User32:
+        GetForegroundWindow = Call(lambda: 1)
+        GetWindowTextW = Call(lambda hwnd, buf, size: setattr(buf, "value", title))
+
+    launcher = PowerToysLauncher(keyboard=object())
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: User32)
+    assert launcher.focused() is expected
