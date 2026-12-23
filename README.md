@@ -60,15 +60,15 @@ An open-source Windows desktop control agent: K.I.T.T. reads the active window's
 
 ### Hand work to your coding agents
 
-K.I.T.T. writes a clean, persona-free task for Claude Code, Codex or Antigravity, tracks it in the task panel, tells you when it is done and opens the diff.
+K.I.T.T. writes a clean, persona-free task for Claude Code, Codex or Antigravity, tracks it in the task panel, tells you when it is done and shows the diff when you ask.
 
-<img src="media/demo-agents.gif" alt="A task is dispatched to Claude Code, its progress appears in the task panel and the diff panel opens when it finishes" width="100%">
+<img src="media/demo-agents.gif" alt="A task goes to Claude Code while Codex waits in the queue; when it is done the user asks what changed and the diff panel opens" width="100%">
 
 ### Drag and drop
 
 Drop files or folders on the orb to add them to the conversation, then just talk about them. Images open in the image panel, where edits never touch the original.
 
-<img src="media/demo-drop.gif" alt="An image file is dragged onto the orb, then K.I.T.T. rotates and crops it in the image panel" width="100%">
+<img src="media/demo-drop.gif" alt="An image file is dragged onto the orb, then K.I.T.T. crops and rotates it in the image panel" width="100%">
 
 ### Switch to K.A.R.R.
 
