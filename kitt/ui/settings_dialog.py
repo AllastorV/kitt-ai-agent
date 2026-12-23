@@ -256,6 +256,9 @@ class SettingsDialog(QDialog):
             cfg.control_approval, (("Sadece önemliyse", "important"), ("Her adımda", "every"))
         )
         f_control.addRow(t("Onay İste:"), self._cmb_approval)
+        self._chk_own = QCheckBox(t("Kendi faresi ve klavyesi: sen çalışırken arkadaki pencereyi kullanır"))
+        self._chk_own.setChecked(cfg.own_pointer)
+        f_control.addRow("", self._chk_own)
         self._add_page(t("Asistan"), page)
 
         page, v = self._page()
@@ -917,6 +920,7 @@ class SettingsDialog(QDialog):
             screen_hotkey=self._txt_screen_hotkey.text().strip() or "ctrl+alt+s",
             morning_brief_enabled=self._chk_brief.isChecked(),
             control_approval=self._cmb_approval.currentData() or "important",
+            own_pointer=self._chk_own.isChecked(),
             morning_brief_time=self._txt_brief_time.text().strip(),
             meeting_reminder_minutes=int(self._spn_meeting.value()),
             wake_word_enabled=self._chk_wake.isChecked(),

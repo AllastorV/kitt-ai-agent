@@ -2,6 +2,7 @@ import asyncio
 import time
 
 import pytest
+from PyQt6.QtWidgets import QApplication
 
 from kitt.agents.manager import AgentManager
 from kitt.app import KittApplication
@@ -128,6 +129,7 @@ def test_tts_lock_prevents_janitor_release_during_active_synthesis():
 
 
 def test_settings_live_reload_propagates_to_all_subsystems(tmp_path):
+    qt = QApplication.instance() or QApplication([])
     cfg_path = tmp_path / "config.json"
     save_config(KittConfig(allowed_user_id=111, manager_brain="antigravity", openrgb_enabled=False), cfg_path)
     app = KittApplication(config_path=cfg_path, register_hotkey=False)
@@ -147,6 +149,7 @@ def test_settings_live_reload_propagates_to_all_subsystems(tmp_path):
     assert app.tts._cfg.voice_fx_enabled is False
     assert app.brain.__class__.__name__ == "ClaudeBrain"
     app.shutdown()
+    assert qt is not None
 
 
 def test_openrgb_drop_client_disconnects_and_event_bus_isolates_bad_listener():

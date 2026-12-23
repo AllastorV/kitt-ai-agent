@@ -37,6 +37,7 @@ It listens, talks back, manages your coding agents and shows its work in 2008-da
 - [Telegram](#telegram)
 - [Third-party tools & MCP](#third-party-tools--mcp)
 - [Safety](#safety)
+- [Own mouse and keyboard](#own-mouse-and-keyboard)
 - [Configuration reference](#configuration-reference)
 - [Development](#development)
 - [Credits](#credits)
@@ -91,10 +92,11 @@ K.I.T.T. and K.A.R.R. drive along your taskbar, show off, pick fights and react 
 | **Two personas** | Calm, analytical **K.I.T.T.** and arrogant, brutally honest **K.A.R.R.** Personality only applies to what you hear; tasks sent to agents stay neutral and precise. |
 | **Agent manager** | Dispatches work to Claude Code, Codex and Antigravity CLIs, runs them in parallel (Turbo Boost), watches for silent tasks and reports back. |
 | **HUD panels** | Tasks, system monitor, result, map with routes, image viewer/editor, git diff, calendar and services, all in a 2008 dashboard style with open, close and glide animations. The assistant can move, resize and arrange them. |
-| **GLSL orb** | An animated voice orb that reacts to listening, thinking and speaking. Drop files on it to add them to the conversation. |
+| **GLSL orb** | An animated voice orb that reacts to listening, thinking and speaking. Drop files on it to add them to the conversation. While K.I.T.T. controls the PC it shrinks and glides to the top center, then returns to its place. |
 | **Caption bar** | Your words, then the reply, typed out in one bar at the top of the screen. Toggle it from the tray or Settings. |
 | **Taskbar pets** | Pixel-art K.I.T.T. and K.A.R.R. cars with 30 animations, fights, and mouse interactions. |
 | **Remote control** | Talk to it from your phone over Telegram, by text or voice message. |
+| **Own mouse and keyboard** | K.I.T.T. clicks, types, scrolls and takes screenshots in a background window with its own on-screen cursor and a live status tag, while your mouse, keyboard and focus stay with you. |
 | **Desktop control** | UI Automation clicks, numbered control badges, point-without-clicking, double/right click, hover, drag, safe clipboard paste, browser & text shortcuts, window tiling, multi-monitor DPI overlay, risk-based approvals, Esc emergency stop and screenshots. |
 | **MCP & 3rd-party tools** | Built-in MCP client (stdio & HTTP/SSE), OBS Studio, Blender, After Effects, Premiere Pro, `yt-dlp`, GitHub, Gmail, Spotify, Discord, Notion/Linear/Todoist, Everything (`es.exe`) fast search and Browser CDP — with mandatory user approval before outbound sends or writes. |
 | **Encrypted local keys** | Tokens, passwords, webhooks, OAuth tokens/client JSONs and MCP secrets are encrypted at rest with Windows DPAPI (bound to your Windows user account). |
@@ -202,6 +204,7 @@ Then press **Ctrl+Alt+K** and talk.
 | "Show numbers." / "Click 2." | Numbers up to 48 UI controls in the active window, previews #2 and clicks once you approve. |
 | "Point to the Export button." / "Label Release v2." | Highlights a control without clicking, or shows a temporary on-screen callout label. |
 | "Address bar." / "Switch to tab 3." / "Scroll down a bit." | Runs local browser, text-editing, mouse and scroll shortcuts with zero model latency. |
+| "Type the meeting notes into Notepad." | Works in that window with its own pointer while you keep using another one. |
 | "Tile all windows." | Arranges open windows in an even grid, or pairs two side by side. |
 | "Start focus mode for 45 minutes." | Holds notifications until the timer ends. |
 | "Party mode, red." | Audio-reactive lights through OpenRGB. |
@@ -335,6 +338,17 @@ Configure integrations in **Settings › MCP & Tools** and **Settings › Develo
 - **Your rules, editable.** **Settings › Rules** edits `%APPDATA%\KITT\rules.md` (tone, how to report, what to ask about). **Restore Defaults** brings back the shipped rules.
 - **Your keys stay local and encrypted.** Settings live in `%APPDATA%\KITT\config.json` outside the repository. All API keys, bot tokens, OBS password, Discord webhook, OAuth tokens/client JSONs (`google_token.json`, `gmail_token.json`, `spotify_token.json`) and MCP env/header secrets are encrypted on disk with Windows DPAPI (`CryptProtectData`), bound to your Windows user profile.
 
+## Own mouse and keyboard
+
+Turned on by default under **Settings › Assistant › Computer Control**; turn it off to go back to sharing your mouse and keyboard.
+
+- K.I.T.T. stays on one window per task: the app it opened, the window it was told to use, or the one you were in when the task began. Switching to another window does not move it.
+- Works in classic Windows, Qt and Chromium-based apps. Store-style apps such as Calculator accept named buttons only, not coordinates or typing.
+- Apps running as administrator, window frames, classic menu bars and most games do not accept background input. K.I.T.T. says so instead of taking your mouse.
+- System shortcuts such as Alt+Tab and Win+D still use the shared keyboard, and copy and paste shortcuts use the shared clipboard.
+- The cursor's tag shows what K.I.T.T. is doing right now: Thinking, Looking, Clicking, Typing, Waiting for approval and more.
+- Esc stops K.I.T.T. from any window.
+
 ## Configuration reference
 
 All settings are stored in `%APPDATA%\KITT\config.json` and can be edited in the Settings window.
@@ -353,6 +367,7 @@ All settings are stored in `%APPDATA%\KITT\config.json` and can be edited in the
 | `brain_history_turns` | `6` | Past turns the brain sees |
 | `stt_engine` | `auto` | `auto`, `server`, `cli` or `faster-whisper` |
 | `tts_keep_loaded_minutes` | `20` | Idle minutes before the voice model is unloaded, 0 keeps it loaded |
+| `own_pointer` | on | Separate mouse and keyboard for K.I.T.T. in background windows |
 | `silent_mode` | off | Text-only replies, no voice |
 | `quips_enabled` / `scanner_idle_minutes` | on / `10` | Short personality quips and idle scanner delay |
 | `enabled_agents` | Antigravity, Claude | Which agent CLIs can receive tasks |
@@ -407,6 +422,7 @@ kitt/
 - [Chatterbox TTS](https://github.com/resemble-ai/chatterbox) by Resemble AI
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
 - [OpenRGB](https://openrgb.org)
+- [NVIDIA-Labs Open Computer Agent (NOCA)](https://github.com/NVIDIA/NOCA) by NVIDIA (Apache-2.0): UI Automation control patterns and window identity checks in the own-pointer mode are adapted from its Windows controller
 
 ## License
 

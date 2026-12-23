@@ -18,11 +18,17 @@ class ControlSession:
         self._listeners: list[Listener] = []
         self._step_listeners: list[Callable[[str], None]] = []
         self.step = ""
+        self.activity = ""
+        self._activity_listeners: list[Callable[[], None]] = []
         self._cancel_listeners: list[Callable[[], None]] = []
 
     @property
     def active(self) -> bool:
         return self._shown
+
+    @property
+    def busy(self) -> bool:
+        return self._shown or self._holds > 0
 
     def subscribe(self, listener: Listener) -> None:
         self._listeners.append(listener)
@@ -37,6 +43,23 @@ class ControlSession:
         self.step = text
         for listener in self._step_listeners:
             listener(text)
+
+    def on_activity(self, listener: Callable[[], None]) -> None:
+        self._activity_listeners.append(listener)
+
+    def _set_activity(self, action: str) -> None:
+        self.activity = action
+        for listener in self._activity_listeners:
+            listener()
+
+    @contextmanager
+    def doing(self, action: str) -> Iterator[None]:
+        before = self.activity
+        self._set_activity(action)
+        try:
+            yield
+        finally:
+            self._set_activity(before)
 
     def on_cancel(self, listener: Callable[[], None]) -> None:
         self._cancel_listeners.append(listener)

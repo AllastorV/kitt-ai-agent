@@ -44,6 +44,10 @@ class BadgeBoard:
     def showing(self) -> bool:
         return self._board is not None and self._clock() < self._board.expires
 
+    @property
+    def window(self) -> int:
+        return self._board.window if self._board is not None else 0
+
     def show(self, controls: list[Control], window: int) -> int:
         picked = spread(controls, MAX_BADGES)
         if not picked:

@@ -14,6 +14,7 @@ from kitt.core.control_session import ControlSession
 from kitt.core.home_assistant import HA_ACTIONS, HomeAssistant
 from kitt.core.i18n import t
 from kitt.core.input_guard import InputGuard
+from kitt.core.own_input import InputRefused, OwnInput, is_system_arg
 from kitt.core.quick_commands import QuickCommands
 from kitt.core.risk import SAFE, STRONG, UNKNOWN, app_key, classify_keys, classify_name, classify_text, judge, normal_level
 from kitt.core.pc_settings import POWER_ACTIONS, SETTINGS_ACTIONS, PcSettings
@@ -21,13 +22,13 @@ from kitt.core.reminders import REMINDER_ACTIONS, ReminderStore, parse_reminder
 from kitt.core.routines import FLOW_ACTIONS, ROUTINE_ACTIONS, fill_steps, format_steps, parse_routine, routine_key, routine_vars, split_run_arg
 from kitt.core.screen_control import INPUT_ACTIONS, SCREEN_ACTIONS, ScreenControl
 from kitt.core.step_labels import step_label
-from kitt.core.ui_tree import UiReader
+from kitt.core.ui_tree import UiReader, control_at
 from kitt.core.verify import ClickCheck
-from kitt.core.windows import WINDOW_ACTIONS, WindowControl
+from kitt.core.windows import WINDOW_ACTIONS, WindowControl, find_window
 
 _LOG = logging.getLogger("kitt.assistant")
 Runner = Callable[[str, str], Awaitable[tuple[bool, str]]]
-UI_ACTIONS = frozenset({"ui_click", "ui_point", "badges_show", "badges_hide", "badge_click"})
+UI_ACTIONS = frozenset({"ui_click", "ui_point", "badges_show", "badges_hide", "badge_click", "own_window"})
 ASSISTANT_ACTIONS = (
     WINDOW_ACTIONS | SETTINGS_ACTIONS | ROUTINE_ACTIONS | REMINDER_ACTIONS | HA_ACTIONS | SCREEN_ACTIONS
     | UI_ACTIONS | FLOW_ACTIONS
@@ -35,8 +36,9 @@ ASSISTANT_ACTIONS = (
 MAX_STEPS = 6
 POINTER_ACTIONS = frozenset({"ui_click", "badge_click"})
 GUARDED_ACTIONS = INPUT_ACTIONS | POINTER_ACTIONS
-CONTROL_ACTIONS = WINDOW_ACTIONS | GUARDED_ACTIONS
+CONTROL_ACTIONS = WINDOW_ACTIONS | GUARDED_ACTIONS | {"own_window"}
 TREE_ACTIONS = frozenset({"ui_click", "ui_point", "badges_show", "badge_click", "wait_for", "expect"})
+OWN_ACTIONS = GUARDED_ACTIONS | TREE_ACTIONS
 WAIT_LIMIT_S = 30.0
 WAIT_FOR_S = 10.0
 WAIT_POLL_S = 0.4
@@ -111,7 +113,9 @@ class AssistantActions:
         clock: Callable[[], float] | None = None,
         tools: list[Any] | None = None,
         service_enabled: Callable[[str], bool] | None = None,
+        own: OwnInput | None = None,
     ) -> None:
+        self.own = own
         self.windows = windows
         self.settings = settings
         self.apps = apps
@@ -169,9 +173,28 @@ class AssistantActions:
         except Exception:
             return "every"
 
+    def _owning(self) -> bool:
+        return self.own is not None and self.own.enabled()
+
+    async def _pick(self, action: str, arg: str) -> int:
+        if not self._owning() or action not in OWN_ACTIONS:
+            return 0
+        point, handle = None, 0
+        if self.screen is not None and action.startswith("mouse_") and arg.strip():
+            point, handle = self.screen.point_of(arg), self.screen.map_window
+        elif action == "badge_click":
+            handle = self.badges.window
+        return await asyncio.to_thread(self.own.pick, point, handle)
+
+    def _start(self) -> None:
+        if self.own is not None and not self.session.busy:
+            self.own.release()
+
     def _app(self) -> str:
         try:
             win = self.windows.foreground()
+            if self.own is not None and self.own.leased():
+                win = self.windows.describe(self.own.window())
         except Exception:
             return ""
         return app_key(win.process) if win is not None else ""
@@ -189,6 +212,10 @@ class AssistantActions:
 
     async def gate(self, action: str, arg: str) -> tuple[str, bool]:
         if self._disabled_message(action):
+            return "", False
+        try:
+            await self._pick(action, arg)
+        except InputRefused:
             return "", False
         if action in POWER_ACTIONS:
             return self.settings.describe(action), False
@@ -243,9 +270,23 @@ class AssistantActions:
 
     def _ask(self, action: str, summary: str, strong: bool, run: Callable[[], Awaitable[tuple[bool, str]]]) -> str:
         ttl = INPUT_CONFIRM_SECONDS if action in GUARDED_ACTIONS else None
-        return self.confirm.ask(summary, run, ttl=ttl, strong=strong)
+        return self.confirm.ask(summary, self._same_window(run), ttl=ttl, strong=strong)
+
+    def _same_window(self, run: Callable[[], Awaitable[tuple[bool, str]]]) -> Callable[[], Awaitable[tuple[bool, str]]]:
+        target = self.own.target if self.own is not None else None
+        if target is None:
+            return run
+
+        async def resume() -> tuple[bool, str]:
+            with self.session.holding():
+                if not self.own.resume(target):
+                    return False, t("Çalıştığım pencere kapandı.")
+                return await run()
+
+        return resume
 
     async def run(self, action: str, arg: str) -> tuple[bool, str]:
+        self._start()
         summary, strong = await self.gate(action, arg)
         if summary:
             return True, self._ask(action, summary, strong, lambda: self.execute(action, arg))
@@ -254,6 +295,7 @@ class AssistantActions:
     async def run_sequence(self, steps: list[tuple[str, str]], user_words: bool = False) -> tuple[bool, str]:
         if self.runner is None:
             return False, t("Sistem komutları bu kanalda bağlı değil.")
+        self._start()
         words, self._words = self._words, user_words or self._words
         try:
             with self.session.running():
@@ -297,7 +339,7 @@ class AssistantActions:
                     details.append(t("{done} adım yapıldı.", done=index))
                 details.append(self.confirm.ask(
                     t("kalan {n} adıma devam etmek", n=len(rest)),
-                    lambda rest=rest, words=self._words: self._carry_on(rest, words),
+                    self._same_window(lambda rest=rest, words=self._words: self._carry_on(rest, words)),
                 ))
                 return True, _join(details)
             if not ok:
@@ -319,6 +361,10 @@ class AssistantActions:
         return ok2, _join([detail, rest])
 
     async def execute(self, action: str, arg: str) -> tuple[bool, str]:
+        with self.session.doing(action):
+            return await self._controlled(action, arg)
+
+    async def _controlled(self, action: str, arg: str) -> tuple[bool, str]:
         if action not in CONTROL_ACTIONS:
             return await self._execute(action, arg)
         if self.session.cancelled:
@@ -327,7 +373,12 @@ class AssistantActions:
             self.guard.settle()
         with self.session.running():
             self.session.set_step(step_label(action, arg))
-            if action in GUARDED_ACTIONS:
+            try:
+                window = await self._pick(action, arg)
+            except InputRefused as exc:
+                return False, str(exc)
+            shared = not window or window == self.own.foreground() or (action == "key_combo" and is_system_arg(arg))
+            if action in GUARDED_ACTIONS and shared:
                 problem = await self.guard.before(action)
                 if problem:
                     self._paused = True
@@ -341,6 +392,8 @@ class AssistantActions:
         arg = (arg or "").strip()
         try:
             if action in WINDOW_ACTIONS:
+                if self._owning() and action != "window_list":
+                    self.own.release()
                 return await asyncio.to_thread(self.windows.run, action, arg)
             if action in SETTINGS_ACTIONS:
                 return await asyncio.to_thread(self.settings.run, action, arg)
@@ -355,6 +408,7 @@ class AssistantActions:
             if action in UI_ACTIONS:
                 return await self._ui(action, arg)
             if action in FLOW_ACTIONS:
+                await self._pick(action, arg)
                 return await self._flow(action, arg)
             if action in self.tools:
                 blocked = self._disabled_message(action)
@@ -364,6 +418,8 @@ class AssistantActions:
                 if inspect.iscoroutinefunction(run):
                     return await run(action, arg)
                 return await asyncio.to_thread(run, action, arg)
+        except InputRefused as exc:
+            return False, str(exc)
         except Exception as exc:
             _LOG.warning("assistant_action_failed action=%s err=%s", action, exc)
             return False, t("Komut çalışmadı.")
@@ -462,7 +518,24 @@ class AssistantActions:
         if action == "mouse_click":
             point = self.screen.point_of(arg)
             if point is not None:
+                if self._owning() and not await asyncio.to_thread(self.own.hears, *point):
+                    control = control_at(await self.ui.controls(), *point)
+                    if control is not None and control.invokable:
+                        self.screen.point_at(*point)
+                        if await self.ui.invoke(control):
+                            return True, ""
                 return await self._click(point, lambda: self.screen.run_input(action, arg))
+        if action in ("type_text", "paste_text", "scroll") and self._owning() and self.screen.consent.allowed():
+            before, _ = await asyncio.to_thread(self.own.capture)
+            await asyncio.to_thread(self.screen.run_input, action, arg)
+            for _ in range(5):
+                await self._sleep(0.2)
+                after, _ = await asyncio.to_thread(self.own.capture)
+                if before.size != after.size or before.tobytes() != after.tobytes():
+                    return True, ""
+            if action == "scroll":
+                return False, t("Kaydırdım ama pencere kıpırdamadı; sayfanın sonu olabilir.")
+            return False, t("Yazdım ama pencerede bir değişiklik görmedim.")
         return await asyncio.to_thread(self.screen.run_input, action, arg)
 
     async def _click(self, point: tuple[int, int], press: Callable[[], object]) -> tuple[bool, str]:
@@ -474,7 +547,10 @@ class AssistantActions:
         return True, ""
 
     async def _press(self, control) -> tuple[bool, str]:
-        if control.invokable and await self.ui.invoke(control):
+        if self._owning() and self.screen is not None:
+            self.screen.point_at(*control.center)
+        by_mouse = self._owning() and await asyncio.to_thread(self.own.hears, *control.center)
+        if control.invokable and not by_mouse and await self.ui.invoke(control):
             return True, ""
         if self.screen is None:
             return False, t("Ekran kontrolü hazır değil.")
@@ -484,6 +560,8 @@ class AssistantActions:
         if action == "badges_hide":
             self.badges.hide()
             return True, ""
+        if action == "own_window":
+            return await self._own_window(arg)
         if not self.ui.available:
             self.missed_target = True
             return False, t("Bu bilgisayarda arayüz ağacını okuyamıyorum.")
@@ -515,6 +593,16 @@ class AssistantActions:
                 self.screen.point_at(*control.center)
             return True, t("\"{name}\" burada.", name=control.name)
         return await self._press(control)
+
+    async def _own_window(self, arg: str) -> tuple[bool, str]:
+        if not self._owning():
+            return await asyncio.to_thread(self.windows.run, "window_focus", arg)
+        win = find_window(await asyncio.to_thread(self.windows.windows), arg)
+        if win is None:
+            return False, t("{name} adında açık pencere bulamadım.", name=arg or "?")
+        if not await asyncio.to_thread(self.own.bind, win.handle):
+            return False, t("Çalışacağım pencereyi bulamadım.")
+        return True, t("{name} penceresinde kendi farem ve klavyemle çalışıyorum.", name=win.title)
 
     async def _flow(self, action: str, arg: str) -> tuple[bool, str]:
         if action == "wait":

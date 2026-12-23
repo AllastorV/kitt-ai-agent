@@ -34,8 +34,9 @@ from kitt.core.badges import BadgeBoard
 from kitt.core.control_session import ControlSession
 from kitt.core.esc_watch import EscWatcher
 from kitt.core.input_guard import InputGuard, KeyCounter, Win32Probe
+from kitt.core.own_input import default_own_input
 from kitt.core.ui_tree import UiReader, default_tree
-from kitt.core.verify import ClickCheck
+from kitt.core.verify import ClickCheck, grab_region
 from kitt.core.app_api import PhotoshopTool, ResolveTool
 from kitt.core.browser import BrowserTool
 from kitt.core.creative_tools import AdobeTool, BlenderTool, YtDlpTool
@@ -47,9 +48,9 @@ from kitt.core.media import MediaFinder, MediaTool
 from kitt.core.obs import ObsTool
 from kitt.core.windows_tools import BrowserCdpTool, EverythingSearch, EverythingTool
 from kitt.core.task_inbox import TaskInbox
-from kitt.core.step_labels import step_label
+from kitt.core.step_labels import is_pointer_action, pointer_status, step_label
 from kitt.core.screen_control import ScreenControl, Win32Input
-from kitt.core.windows import WindowControl
+from kitt.core.windows import WindowControl, find_window
 from kitt.core.active_window import ActiveWindow
 from kitt.core.focus import FocusMode
 from kitt.core.gcal import GoogleCalendar
@@ -68,7 +69,8 @@ from kitt.ui.hud_more import fetch_weather, weather_summary
 from kitt.ui.hud_tools import CROPS, IMAGE_OPS
 from kitt.ui.orb_window import OrbWindow
 from kitt.ui.caption import CaptionBar
-from kitt.ui.control_overlay import ControlOverlay
+from kitt.ui.control_overlay import LINGER_MS, STOPPED_MS, ControlOverlay
+from kitt.ui.orb_dock import DOCK_HEADROOM
 from kitt.ui.pet import PET_MODES, SPRITES_PATH, PetWindow, load_sprites
 from kitt.ui.consent_dialog import ask_screen_consent
 from kitt.ui.settings_dialog import SettingsDialog
@@ -173,13 +175,18 @@ class KittApplication:
         self.control.subscribe(self._on_control_change)
         self.control.on_cancel(self._on_control_cancel)
         self.control.on_step(self._on_control_step)
+        self.control.on_activity(self._sync_pointer_status)
+        self.bus.subscribe_state(lambda _state, _detail: self._sync_pointer_status())
         self._keys = KeyCounter()
         self._esc = EscWatcher(self._on_escape_key, on_confirm=self._confirm_key, counter=self._keys)
         self._overlay: ControlOverlay | None = None
+        shared_input = Win32Input(lambda: self.control.cancelled)
+        self.own_input = default_own_input(lambda: self.cfg.own_pointer, lambda: self.control.cancelled, shared_input)
         self.screen_control = ScreenControl(
             self._ask_screen_consent,
             self._look_at,
-            input_backend=Win32Input(lambda: self.control.cancelled),
+            input_backend=shared_input,
+            own=self.own_input,
             capture_guard=self._capture_guard,
             on_point=self._point_overlay,
             point_delay=POINTER_LEAD_S,
@@ -221,10 +228,11 @@ class KittApplication:
             open_target=self._open_target,
             session=self.control,
             approval=lambda: self.cfg.control_approval,
-            ui=UiReader(default_tree()),
+            ui=UiReader(default_tree(self.own_input)),
+            own=self.own_input,
             guard=InputGuard(Win32Probe(self._keys) if sys.platform == "win32" else None),
             badges=BadgeBoard(on_marks=self._show_marks),
-            check=ClickCheck(),
+            check=ClickCheck(grab=self._grab_near),
             service_enabled=self._is_service_enabled,
             tools=[
                 self.files,
@@ -249,6 +257,7 @@ class KittApplication:
         )
         self.assistant.runner = self._run_system_action
         self.assistant.confirm.listeners.append(self._sync_esc)
+        self.assistant.confirm.listeners.append(self._sync_waiting)
         self.active_window = ActiveWindow(self.assistant.windows.foreground)
         self.meetings = MeetingWatch(int(self.cfg.meeting_reminder_minutes))
         self.upcoming = UpcomingEvents()
@@ -345,9 +354,23 @@ class KittApplication:
         self._caption_reply(text)
         await self.tts.speak_desktop(text)
 
+    def _grab_near(self, box: tuple[int, int, int, int]):
+        own = self.own_input
+        return own.region(box) if own is not None and own.leased() else grab_region(box)
+
+    def _names_window(self, name: str):
+        names = [name, Path(self.cfg.app_shortcuts.get(name.strip().lower(), name)).stem]
+
+        def matches(hwnd: int) -> bool:
+            found = [w for w in self.assistant.windows.windows() if w.handle == hwnd]
+            return any(find_window(found, item) is not None for item in names)
+
+        return matches
+
     def _on_escape_key(self) -> bool:
         if self.control.active:
-            return self.control.cancel()
+            elsewhere = self.own_input is not None and self.own_input.leased() and self.own_input.foreground() != self.own_input.window()
+            return self.control.cancel() and not elsewhere
         assistant = getattr(self, "assistant", None)
         if assistant is not None and assistant.confirm.needs_key():
             assistant.confirm.clear()
@@ -366,7 +389,7 @@ class KittApplication:
 
     def _point_overlay(self, x: int, y: int) -> None:
         if self._overlay is not None:
-            self._overlay.point_to(x, y)
+            self._overlay.point_to(x, y, self.own_input is not None and self.own_input.leased())
 
     def _label_overlay(self, text: str) -> None:
         if self._overlay is not None:
@@ -560,9 +583,24 @@ class KittApplication:
         return orchestrator.persona if orchestrator is not None else "kitt"
 
     def _on_control_change(self, active: bool, persona: str) -> None:
+        if not active and self.own_input is not None:
+            self.own_input.release()
         if self._overlay is not None:
+            if active:
+                self._overlay.headroom = DOCK_HEADROOM if self._orb is not None and self._orb.isVisible() else 0
             self._overlay.set_state(active, persona)
+        if self._orb is not None:
+            self._orb.set_docked(active, STOPPED_MS if self.control.cancelled else LINGER_MS)
         self._sync_esc()
+
+    def _sync_pointer_status(self) -> None:
+        if self._overlay is not None:
+            activity = self.control.activity
+            self._overlay.set_status(pointer_status(activity, self.bus.current_state), is_pointer_action(activity))
+
+    def _sync_waiting(self) -> None:
+        if self._overlay is not None:
+            self._overlay.set_waiting(self.assistant.confirm.remaining())
 
     def _on_control_step(self, text: str) -> None:
         if self._overlay is not None:
@@ -609,7 +647,8 @@ class KittApplication:
         if name == "list_windows":
             return redact((await self.assistant.execute("window_list", ""))[1])
         if name == "look_screen":
-            raw = await self.screen_control.snapshot()
+            with self.control.doing(name):
+                raw = await self.screen_control.snapshot()
             if raw is None:
                 return "denied: the user did not allow a screenshot"
             data64 = base64.b64encode(raw).decode("ascii")
@@ -630,10 +669,11 @@ class KittApplication:
             self._consent_box = ask_screen_consent(answer)
 
         self._gui.call.emit(show)
-        try:
-            return await asyncio.wait_for(future, timeout=35.0)
-        except asyncio.TimeoutError:
-            return "no"
+        with self.control.doing("approval"):
+            try:
+                return await asyncio.wait_for(future, timeout=35.0)
+            except asyncio.TimeoutError:
+                return "no"
 
     async def _look_at(self, path: Path, question: str) -> str:
         decision = await self.brain.decide(question, "", "", [], attachments=[str(path)])
@@ -746,18 +786,25 @@ class KittApplication:
         if not ok and self._hud is not None:
             self._hud.show("result", msg)
 
+    async def _open_app(self, arg: str) -> tuple[bool, str]:
+        if self.own_input is not None and self.own_input.enabled():
+            await asyncio.to_thread(self.own_input.expect_window, self._names_window(arg))
+        ok, detail = await asyncio.to_thread(self.system.run, "open_app", arg)
+        if ok:
+            return ok, detail
+        assistant = getattr(self, "assistant", None)
+        if assistant is None:
+            return False, detail
+        found, more = await assistant.open_app(arg)
+        return (True, "") if found else (False, more)
+
     async def _run_system_action(self, action: str, arg: str) -> tuple[bool, str]:
         assistant = getattr(self, "assistant", None)
         if assistant is not None and assistant.handles(action):
             return await assistant.run(action, arg)
         if action == "open_app":
-            ok, detail = await asyncio.to_thread(self.system.run, action, arg)
-            if ok:
-                return ok, detail
-            if assistant is None:
-                return False, detail
-            found, more = await assistant.open_app(arg)
-            return (True, "") if found else (False, more)
+            with self.control.doing(action):
+                return await self._open_app(arg)
         if action in CALENDAR_ACTIONS:
             if self._hud is not None and action != "calendar_connect":
                 self._hud.show("calendar", "")
@@ -1433,6 +1480,7 @@ class KittApplication:
         self._hud.on_service_toggle = self._on_service_toggle
         self._caption = CaptionBar(self.bus)
         self._overlay = ControlOverlay()
+        self._orb.dock_moved.connect(self._overlay.follow_dock)
         self._caption.set_enabled(self.cfg.captions_enabled or self.cfg.silent_mode)
         self.bus.set_state(KittState.BOOT, "startup")
         QTimer.singleShot(1800, lambda: self.bus.set_state(KittState.IDLE, ""))

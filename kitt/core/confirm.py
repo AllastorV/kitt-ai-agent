@@ -55,6 +55,9 @@ class ConfirmGate:
             self._notify()
         return self._pending is not None
 
+    def remaining(self) -> float:
+        return max(0.0, self._pending.expires - self._clock()) if self._pending is not None else 0.0
+
     def needs_key(self) -> bool:
         return self.has_pending() and self._pending.strong
 

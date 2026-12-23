@@ -15,6 +15,7 @@ AREAS = {
     "test_live_env": "Ortam",
     "test_live_ui": "Arayüz ağacı, rozet, DPI",
     "test_live_input": "Klavye, fare, Esc, girdi koruması",
+    "test_live_own": "Kendi faresi ve klavyesi",
     "test_live_screen": "Ekran görüntüsü, tıklama kontrolü, çerçeve",
     "test_live_windows": "Pencere düzeni",
     "test_live_files": "Dosya işlemleri",

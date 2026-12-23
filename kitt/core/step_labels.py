@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from kitt.core.events import KittState
 from kitt.core.i18n import t
 
 MAX_STEP_CHARS = 48
@@ -7,6 +8,7 @@ MAX_STEP_CHARS = 48
 _WITH_NAME = {
     "open_app": "{name} açılıyor…",
     "window_focus": "{name} öne getiriliyor…",
+    "own_window": "{name} penceresine geçiliyor…",
     "window_min": "{name} küçültülüyor…",
     "window_max": "{name} büyütülüyor…",
     "window_close": "{name} kapatılıyor…",
@@ -103,6 +105,41 @@ _PLAIN = {
     "tasks_external_list": "Harici görevler alınıyor…",
     "cdp_tabs": "Tarayıcı sekmeleri okunuyor…",
 }
+
+
+_STATUS_ACTIONS = {
+    "Onay bekliyor…": ("approval",),
+    "Tıklıyor…": ("mouse_click", "mouse_double_click", "mouse_right_click", "ui_click", "badge_click"),
+    "Sürüklüyor…": ("mouse_drag",),
+    "Gösteriyor…": ("mouse_hover", "ui_point", "screen_label", "badges_show"),
+    "Yazıyor…": ("type_text", "paste_text", "cdp_fill"),
+    "Tuşa basıyor…": ("key_combo",),
+    "Kaydırıyor…": ("scroll",),
+    "Bakıyor…": ("look_screen", "screen_look", "screenshot_save", "list_windows", "window_list", "expect", "cdp_read"),
+    "Bekliyor…": ("wait", "wait_for"),
+    "Açıyor…": ("open_app", "tabs_open"),
+    "Arıyor…": ("file_find", "everything_find", "media_find", "youtube_search", "gmail_search"),
+}
+_ACTION_STATUS = {action: text for text, actions in _STATUS_ACTIONS.items() for action in actions}
+_STATE_STATUS = {
+    KittState.LISTENING: "Dinliyor…",
+    KittState.THINKING: "Düşünüyor…",
+    KittState.SEARCHING: "Arıyor…",
+    KittState.WORKING: "Çalışıyor…",
+    KittState.SPEAKING: "Konuşuyor…",
+    KittState.APPROVAL_WAIT: "Onay bekliyor…",
+    KittState.ERROR: "Hata",
+}
+STATUS_TEXTS = tuple(dict.fromkeys([*_STATUS_ACTIONS, *_STATE_STATUS.values(), "Durduruldu"]))
+
+
+def is_pointer_action(action: str) -> bool:
+    return action in _ACTION_STATUS
+
+
+def pointer_status(action: str, state: KittState) -> str:
+    text = _ACTION_STATUS.get(action, "Çalışıyor…") if action else _STATE_STATUS.get(state, "")
+    return t(text) if text else ""
 
 
 def elide(text: str, limit: int = MAX_STEP_CHARS) -> str:

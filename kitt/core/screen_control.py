@@ -86,7 +86,12 @@ def is_jpeg(path: Path) -> bool:
 def grab(out: Path, max_width: int | None = None) -> ScreenMap:
     from PIL import ImageGrab
 
-    image = ImageGrab.grab(all_screens=True)
+    scale = save_shot(ImageGrab.grab(all_screens=True), out, max_width)
+    left, top = virtual_origin()
+    return ScreenMap(scale, left, top)
+
+
+def save_shot(image, out: Path, max_width: int | None = None) -> float:
     jpeg = is_jpeg(out)
     max_width = max_width or (SEND_WIDTH if jpeg else LOOK_WIDTH)
     scale = 1.0
@@ -97,8 +102,7 @@ def grab(out: Path, max_width: int | None = None) -> ScreenMap:
         image.convert("RGB").save(out, "JPEG", quality=80)
     else:
         image.save(out, "PNG")
-    left, top = virtual_origin()
-    return ScreenMap(scale, left, top)
+    return scale
 
 
 def temp_shot_path(suffix: str = ".png") -> Path:
@@ -389,7 +393,9 @@ class ScreenControl:
         on_point: Callable[[int, int], None] = lambda x, y: None,
         point_delay: float = 0.0,
         on_label: Callable[[str], None] = lambda text: None,
+        own=None,
     ) -> None:
+        self.own = own
         self.consent = ScreenConsent()
         self._ask = ask_consent
         self._on_look = on_look
@@ -438,6 +444,9 @@ class ScreenControl:
         return True, t("Ekran görüntüsü kaydedildi: {name}", name=target.name)
 
     def _capture(self, path: Path) -> ScreenMap:
+        if self.own is not None and self.own.leased():
+            image, hwnd = self.own.capture()
+            return self.own.window_map(hwnd, save_shot(image, path))
         self._guard(True)
         try:
             return self._grab(path)
@@ -496,6 +505,15 @@ class ScreenControl:
         except ValueError:
             return None
 
+    @property
+    def map_window(self) -> int:
+        return getattr(self._map, "handle", 0)
+
+    def _backend(self):
+        if self.own is not None and self.own.enabled():
+            return self.own
+        return self._input or Win32Input()
+
     def point_at(self, x: int, y: int) -> None:
         try:
             self._on_point(x, y)
@@ -513,14 +531,14 @@ class ScreenControl:
         return True, ""
 
     def click_at(self, x: int, y: int) -> None:
-        backend = self._input or Win32Input()
+        backend = self._backend()
         self.point_at(x, y)
         if self._point_delay:
             time.sleep(self._point_delay)
         backend.click(x, y)
 
     def run_input(self, action: str, arg: str) -> tuple[bool, str]:
-        backend = self._input or Win32Input()
+        backend = self._backend()
         if action == "mouse_click":
             self.click_at(*self._map.to_screen(*parse_point(arg)))
         elif action == "mouse_double_click":

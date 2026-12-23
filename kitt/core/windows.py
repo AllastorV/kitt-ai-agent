@@ -119,6 +119,13 @@ class WindowControl:
         probe = getattr(self._be(), "foreground", None)
         return probe() if callable(probe) else None
 
+    def windows(self) -> list[WindowInfo]:
+        return self._be().list_windows()
+
+    def describe(self, handle: int) -> WindowInfo | None:
+        probe = getattr(self._be(), "describe", None)
+        return probe(handle) if callable(probe) else None
+
     def run(self, action: str, arg: str) -> tuple[bool, str]:
         backend = self._be()
         windows = backend.list_windows()
@@ -246,6 +253,10 @@ class Win32Windows:
         if not title or title == "Program Manager":
             return None
         return WindowInfo(int(hwnd), title, self._process_name(hwnd))
+
+    def describe(self, handle: int) -> WindowInfo | None:
+        process = self._process_name(handle) if handle else ""
+        return WindowInfo(handle, "", process) if process else None
 
     def focus(self, handle: int) -> None:
         if self._user32.IsIconic(handle):

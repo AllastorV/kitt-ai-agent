@@ -1,6 +1,8 @@
 #version 330 core
 
 uniform vec2 u_resolution;
+uniform vec2 u_origin;
+uniform float u_dock;
 uniform float u_time;
 uniform float u_amp;
 uniform int u_state;
@@ -61,6 +63,15 @@ float cell_light(vec2 cuv, float seed, float soft) {
     return glyph(guv, seed) * (1.0 - 0.35 * soft);
 }
 
+float small_light(vec2 cuv, float seed, float soft, float reach) {
+    float sum = 0.0;
+    for (int i = 0; i < 16; i++) {
+        vec2 off = (vec2(float(i % 4), float(i / 4)) + 0.5) / 4.0 - 0.5;
+        sum += cell_light(cuv + off * reach, seed, soft);
+    }
+    return sum / 16.0;
+}
+
 float band_at(int i) {
     vec4 v = i < 4 ? u_b0 : (i < 8 ? u_b1 : (i < 12 ? u_b2 : u_b3));
     int k = i - (i / 4) * 4;
@@ -104,7 +115,7 @@ float wave_height(float x, float t, float rate) {
 }
 
 void main() {
-    vec2 p = (gl_FragCoord.xy - 0.5 * u_resolution) / (0.5 * min(u_resolution.x, u_resolution.y));
+    vec2 p = (gl_FragCoord.xy - u_origin - 0.5 * u_resolution) / (0.5 * min(u_resolution.x, u_resolution.y));
     p *= 1.0 + 0.045 * (1.0 - clamp(u_pulse, 0.0, 1.0));
     float r = length(p);
     float outer_aa = 1.0 - smoothstep(0.972, 0.994, r);
@@ -160,7 +171,9 @@ void main() {
     float seed = hash21(cell + vec2(tick * 0.17, 0.0));
     float cell_rnd = 0.55 + 0.45 * hash21(cell * 1.31 + 7.0);
     float shrink = smoothstep(0.12, 0.42, rq) * (1.0 - 0.5 * smoothstep(0.80, 1.0, r));
-    float light = cell_light(cuv, seed, 0.20 + 0.14 * (1.0 - smoothstep(0.15, 0.5, rq))) * cell_rnd * shrink;
+    float soft = 0.20 + 0.14 * (1.0 - smoothstep(0.15, 0.5, rq));
+    float reach = u_dock * CELLS / TAU / rq * 2.0 / min(u_resolution.x, u_resolution.y);
+    float light = (u_dock > 0.0 ? small_light(cuv, seed, soft, reach) : cell_light(cuv, seed, soft)) * cell_rnd * shrink;
 
     float lower = smoothstep(0.1, -0.8, q.y);
     vec3 blue_hi = vec3(0.36, 0.44, 1.00);

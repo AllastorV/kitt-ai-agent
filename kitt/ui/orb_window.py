@@ -6,12 +6,13 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from PyQt6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QCursor,
     QDragEnterEvent,
     QDropEvent,
+    QGuiApplication,
     QImage,
     QMouseEvent,
     QSurfaceFormat,
@@ -30,6 +31,8 @@ from kitt.config import KittConfig
 from kitt.core.events import EventBus, KittState
 from kitt.core.i18n import t
 from kitt.ui.bounce import Bouncer
+from kitt.ui.control_overlay import LINGER_MS, _exclude_window
+from kitt.ui.orb_dock import DOCK_MS, DOCK_SIZE, dock_pos
 from kitt.ui.orb_motion import OrbMotion
 from kitt.ui.orb_intro import INTRO_DELAY_MS, INTRO_GLIDE_MS, intro_positions, should_glide
 
@@ -67,6 +70,8 @@ class OrbWindow(QOpenGLWidget):
     _sig_amp = pyqtSignal(float)
     _sig_bands = pyqtSignal(object)
     _sig_mode = pyqtSignal(str, float)
+    _sig_dock = pyqtSignal(bool, int)
+    dock_moved = pyqtSignal(float)
 
     def __init__(
         self,
@@ -127,6 +132,22 @@ class OrbWindow(QOpenGLWidget):
         self._intro_center: QPoint | None = None
         self._intro_corner: QPoint | None = None
         self._intro_anim: QPropertyAnimation | None = None
+        self.docked = False
+        self._scale = 1.0
+        self._dock_k = 0.0
+        self._rest: QPoint | None = None
+        self._from = QPoint()
+        self._dock_at = QPoint()
+        self._dock_anim = QVariantAnimation(self)
+        self._dock_anim.setStartValue(0.0)
+        self._dock_anim.setEndValue(1.0)
+        self._dock_anim.setDuration(DOCK_MS)
+        self._dock_anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._dock_anim.valueChanged.connect(self._dock_step)
+        self._dock_anim.finished.connect(self._dock_settled)
+        self._undock_timer = QTimer(self)
+        self._undock_timer.setSingleShot(True)
+        self._undock_timer.timeout.connect(self._undock)
 
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window
         if cfg.orb_always_on_top:
@@ -142,6 +163,7 @@ class OrbWindow(QOpenGLWidget):
         self._sig_amp.connect(self._apply_amp)
         self._sig_bands.connect(self._apply_bands)
         self._sig_mode.connect(self._apply_mode)
+        self._sig_dock.connect(self._apply_dock)
         bus.subscribe_state(self._on_bus_state)
         bus.subscribe_amplitude(self._on_bus_amp)
         bus.subscribe_spectrum(self._on_bus_bands)
@@ -161,6 +183,77 @@ class OrbWindow(QOpenGLWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysStackOnTop, on)
         if visible:
             self.show()
+        if self._rest is not None:
+            self._float(True)
+
+    def set_docked(self, on: bool, linger_ms: int = LINGER_MS) -> None:
+        self._sig_dock.emit(on, linger_ms)
+
+    def _apply_dock(self, on: bool, linger_ms: int) -> None:
+        if not on:
+            if self.docked:
+                self._undock_timer.start(linger_ms)
+            return
+        self._undock_timer.stop()
+        screen = QGuiApplication.primaryScreen()
+        if self.docked or not self.isVisible() or screen is None:
+            return
+        self.docked = True
+        self._drag_offset = None
+        if self._rest is None:
+            self._rest = self._rest_pos()
+            self._from = self.pos()
+        self._stop_intro()
+        self._home = None
+        self._float(True)
+        self._dock_at = dock_pos(screen.geometry(), self.width())
+        self._dock_run(QVariantAnimation.Direction.Forward)
+
+    def _rest_pos(self) -> QPoint:
+        if self._home is not None:
+            return self._home
+        if self._intro_corner is not None and (self._intro_anim is not None or self.pos() == self._intro_center):
+            return self._intro_corner
+        return self.pos()
+
+    def _undock(self) -> None:
+        self.docked = False
+        if self._rest is not None:
+            self._from = self._rest
+            self._dock_run(QVariantAnimation.Direction.Backward)
+
+    def _dock_run(self, direction: QVariantAnimation.Direction) -> None:
+        self._dock_anim.setDirection(direction)
+        if self._dock_anim.state() != QVariantAnimation.State.Running:
+            self._dock_anim.start()
+
+    def _dock_step(self, k: float) -> None:
+        self._dock_k = k
+        self.dock_moved.emit(k if self.isVisible() else -1.0)
+        self._scale = 1.0 + (DOCK_SIZE / self.width() - 1.0) * k
+        self.move((QPointF(self._from) * (1.0 - k) + QPointF(self._dock_at) * k).toPoint())
+        self.update()
+
+    def _dock_settled(self) -> None:
+        if self.docked:
+            return
+        self._rest = None
+        self._float(False)
+        if self.target_modes["scan"]:
+            self._set_screensaver(True)
+
+    def _float(self, on: bool) -> None:
+        handle = self.windowHandle()
+        if handle is None:
+            return
+        handle.setFlag(Qt.WindowType.WindowStaysOnTopHint, on or self._always_on_top())
+        handle.setFlag(Qt.WindowType.WindowTransparentForInput, on)
+        _exclude_window(self, on)
+        if on:
+            self.raise_()
+
+    def _always_on_top(self) -> bool:
+        return bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
 
     def _on_bus_state(self, state: KittState, detail: str) -> None:
         self.target_state = state
@@ -214,6 +307,7 @@ class OrbWindow(QOpenGLWidget):
         anim.setStartValue(self.pos())
         anim.setEndValue(self._intro_corner)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.finished.connect(self._stop_intro)
         self._intro_anim = anim
         anim.start()
 
@@ -225,7 +319,7 @@ class OrbWindow(QOpenGLWidget):
     def _set_screensaver(self, on: bool) -> None:
         if on:
             self._stop_intro()
-        if on and self._home is None and self.isVisible():
+        if on and self._home is None and self._rest is None and self.isVisible():
             self._home = self.pos()
             self._bouncer.reset(self.x(), self.y())
         elif not on and self._home is not None:
@@ -305,7 +399,7 @@ class OrbWindow(QOpenGLWidget):
             self._program = prog
             self._locs = {
                 name: prog.uniformLocation(name)
-                for name in ("u_resolution", "u_time", "u_amp", "u_state", "u_boot", "u_spec", "u_b0", "u_b1", "u_b2", "u_b3", "u_karr", "u_scan", "u_turbo", "u_tphase", "u_flash", "u_pulse", "u_gaze")
+                for name in ("u_resolution", "u_origin", "u_dock", "u_time", "u_amp", "u_state", "u_boot", "u_spec", "u_b0", "u_b1", "u_b2", "u_b3", "u_karr", "u_scan", "u_turbo", "u_tphase", "u_flash", "u_pulse", "u_gaze")
             }
             vao = QOpenGLVertexArrayObject(self)
             vao.create()
@@ -335,7 +429,9 @@ class OrbWindow(QOpenGLWidget):
                 boot_v = max(0.0, min(1.0, rem / 1.8))
 
             self._program.bind()
-            self._program.setUniformValue(self._locs["u_resolution"], QVector2D(float(w), float(h)))
+            self._program.setUniformValue(self._locs["u_resolution"], QVector2D(float(w * self._scale), float(h * self._scale)))
+            self._program.setUniformValue(self._locs["u_origin"], QVector2D(float(w * (1.0 - self._scale) / 2.0), float(h * (1.0 - self._scale) / 2.0)))
+            self._program.setUniformValue(self._locs["u_dock"], float(self._dock_k))
             self._program.setUniformValue(self._locs["u_time"], float(t))
             self._program.setUniformValue(self._locs["u_amp"], float(self._smooth_amp))
             self._program.setUniformValue(self._locs["u_state"], int(STATE_TO_SHADER_ID.get(self.target_state, 1)))

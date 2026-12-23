@@ -39,6 +39,7 @@ class Control:
     role: str
     rect: tuple[int, int, int, int]
     invokable: bool = False
+    pattern: str = "Invoke"
     ref: Any = field(default=None, compare=False, repr=False)
 
     @property
@@ -93,6 +94,11 @@ def match_control(controls: list[Control], phrase: str) -> Control | None:
         if len(unique) > 1:
             return None
     return None
+
+
+def control_at(controls: list[Control], x: int, y: int) -> Control | None:
+    hits = [c for c in controls if c.rect[0] <= x < c.rect[2] and c.rect[1] <= y < c.rect[3]]
+    return min(hits, key=lambda c: (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]), default=None)
 
 
 def ranked(controls: list[Control], limit: int) -> list[Control]:
@@ -175,9 +181,18 @@ class ComWorker:
             raise
 
 
+_PRESS_ORDER = (
+    ("Invoke", "Invoke", None),
+    ("Toggle", "Toggle", frozenset({"checkbox", "button"})),
+    ("SelectionItem", "Select", frozenset({"tab", "radio"})),
+    ("ExpandCollapse", "Expand", frozenset({"combobox", "splitbutton", "menuitem"})),
+)
+
+
 class UiaTree:
-    def __init__(self) -> None:
+    def __init__(self, own=None) -> None:
         self._tls = threading.local()
+        self._own = own
 
     def _client(self):
         uia = getattr(self._tls, "uia", None)
@@ -195,6 +210,8 @@ class UiaTree:
         return uia, mod
 
     def window(self) -> int:
+        if self._own is not None and self._own.leased():
+            return self._own.window()
         user32 = ctypes.windll.user32
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
@@ -208,20 +225,30 @@ class UiaTree:
         if not hwnd:
             return []
         uia, mod = self._client()
-        root = uia.ElementFromHandle(hwnd)
+        roots = [hwnd]
+        if self._own is not None and self._own.leased():
+            roots += [h for h in self._own.surfaces() if h != hwnd]
         cache = uia.CreateCacheRequest()
         for prop in (
             mod.UIA_NamePropertyId, mod.UIA_ControlTypePropertyId, mod.UIA_BoundingRectanglePropertyId,
-            mod.UIA_IsEnabledPropertyId, mod.UIA_IsOffscreenPropertyId, mod.UIA_IsInvokePatternAvailablePropertyId,
+            mod.UIA_IsEnabledPropertyId, mod.UIA_IsOffscreenPropertyId,
+            *(getattr(mod, f"UIA_Is{name}PatternAvailablePropertyId") for name, _, _ in _PRESS_ORDER),
         ):
             cache.AddProperty(prop)
         condition = uia.CreateAndCondition(
             uia.CreatePropertyCondition(mod.UIA_IsControlElementPropertyId, True),
             uia.CreatePropertyCondition(mod.UIA_IsEnabledPropertyId, True),
         )
-        found = root.FindAllBuildCache(mod.TreeScope_Descendants, condition, cache)
         out: list[Control] = []
+        for handle in roots:
+            found = uia.ElementFromHandle(handle).FindAllBuildCache(mod.TreeScope_Descendants, condition, cache)
+            self._collect(found, mod, out)
+        return out
+
+    def _collect(self, found, mod, out: list[Control]) -> None:
         for index in range(min(found.Length, MAX_CONTROLS * 4)):
+            if len(out) >= MAX_CONTROLS:
+                return
             el = found.GetElement(index)
             role = _ROLE_NAMES.get(int(el.CachedControlType))
             name = (el.CachedName or "").strip()
@@ -229,23 +256,28 @@ class UiaTree:
                 continue
             box = el.CachedBoundingRectangle
             rect = (int(box.left), int(box.top), int(box.right), int(box.bottom))
-            invokable = bool(el.GetCachedPropertyValue(mod.UIA_IsInvokePatternAvailablePropertyId))
-            out.append(Control(name[:80], role, rect, invokable, el))
-            if len(out) >= MAX_CONTROLS:
-                break
-        return out
+            pattern = next((
+                pattern for pattern, _, roles in _PRESS_ORDER
+                if (roles is None or role in roles)
+                and el.GetCachedPropertyValue(getattr(mod, f"UIA_Is{pattern}PatternAvailablePropertyId"))
+            ), "")
+            out.append(Control(name[:80], role, rect, bool(pattern), pattern, el))
 
     def invoke(self, control: Control) -> bool:
         if not control.invokable or control.ref is None:
             return False
         _, mod = self._client()
-        pattern = control.ref.GetCurrentPattern(mod.UIA_InvokePatternId)
+        pattern = control.ref.GetCurrentPattern(getattr(mod, f"UIA_{control.pattern}PatternId"))
         if pattern is None:
             return False
-        pattern.QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+        method = next(call for name, call, _ in _PRESS_ORDER if name == control.pattern)
+        getattr(pattern.QueryInterface(getattr(mod, f"IUIAutomation{control.pattern}Pattern")), method)()
         return True
 
     def name_at(self, x: int, y: int) -> str:
+        if self._own is not None and self._own.leased():
+            control = control_at(self.controls(), x, y)
+            return control.name if control is not None else ""
         uia, mod = self._client()
         from ctypes import wintypes
 
@@ -300,11 +332,11 @@ class UiReader:
         return match_control(await self.controls(), phrase)
 
 
-def default_tree() -> UiTree | None:
+def default_tree(own=None) -> UiTree | None:
     if os.name != "nt":
         return None
     try:
         import comtypes
     except Exception:
         return None
-    return UiaTree()
+    return UiaTree(own)
