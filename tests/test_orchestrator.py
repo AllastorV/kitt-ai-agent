@@ -112,7 +112,8 @@ async def test_orchestrator_blocks_delete_and_gates_push(tmp_path):
     )
 
     async def deny_soon():
-        await asyncio.sleep(0.03)
+        while not gate.pending_ids():
+            await asyncio.sleep(0.01)
         for rid in gate.pending_ids():
             gate.resolve(rid, False)
 

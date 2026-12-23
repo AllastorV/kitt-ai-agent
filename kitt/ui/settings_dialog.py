@@ -37,6 +37,7 @@ from kitt.core.dev_tools import GmailTool, SpotifyTool
 from kitt.core.gcal import CalendarError, GoogleCalendar, default_client_path, import_client_secret
 from kitt.core.i18n import LANGUAGES, t
 from kitt.core.rules import default_rules, hard_rules, read_rules_text, save_rules_text
+from kitt.ui.orb_dock import orb_percent
 from kitt.ui.range_slider import RangeSlider
 
 _HARDWARE_QSS = """
@@ -539,6 +540,10 @@ class SettingsDialog(QDialog):
         orb_row.addWidget(self._chk_orb_top)
         orb_row.addStretch(1)
         f_orb.addRow(orb_row)
+        orb_now = orb_percent(cfg.orb_scale)
+        orb_sizes = sorted({50, 75, 100, 125, 150, 175, 200, orb_now})
+        self._cmb_orb_size = self._choice(orb_now, [(t("%{n}", n=size), size) for size in orb_sizes])
+        f_orb.addRow(t("Orb Boyutu:"), self._cmb_orb_size)
         self._chk_quips = QCheckBox(t("Bekleme esprileri"))
         self._chk_quips.setChecked(cfg.quips_enabled)
         self._spn_scanner = QSpinBox()
@@ -935,6 +940,7 @@ class SettingsDialog(QDialog):
             ha_token=self._txt_ha_token.text().strip(),
             orb_visible=self._chk_orb_vis.isChecked(),
             orb_always_on_top=self._chk_orb_top.isChecked(),
+            orb_scale=self._cmb_orb_size.currentData() / 100,
             quips_enabled=self._chk_quips.isChecked(),
             scanner_idle_minutes=float(self._spn_scanner.value()),
             captions_enabled=self._chk_cap.isChecked(),

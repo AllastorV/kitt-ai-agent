@@ -1344,6 +1344,7 @@ class KittApplication:
             self._act_silent.setChecked(updated.silent_mode)
         if self._orb is not None:
             self._orb.set_always_on_top(updated.orb_always_on_top)
+            self._orb.set_scale(updated.orb_scale)
             if updated.orb_visible:
                 self._orb.show()
             else:

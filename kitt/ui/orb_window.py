@@ -32,7 +32,7 @@ from kitt.core.events import EventBus, KittState
 from kitt.core.i18n import t
 from kitt.ui.bounce import Bouncer
 from kitt.ui.control_overlay import LINGER_MS, _exclude_window
-from kitt.ui.orb_dock import DOCK_MS, DOCK_SIZE, dock_pos
+from kitt.ui.orb_dock import DOCK_MS, DOCK_SIZE, dock_pos, orb_px, resized_pos
 from kitt.ui.orb_motion import OrbMotion
 from kitt.ui.orb_intro import INTRO_DELAY_MS, INTRO_GLIDE_MS, intro_positions, should_glide
 
@@ -79,7 +79,6 @@ class OrbWindow(QOpenGLWidget):
         bus: EventBus,
         on_open_settings: Callable[[], None],
         on_quit: Callable[[], None],
-        size_px: int = 230,
         on_files_dropped: Callable[[list[str]], None] | None = None,
         context_files_provider: Callable[[], list[str]] | None = None,
         on_clear_context: Callable[[], None] | None = None,
@@ -156,7 +155,7 @@ class OrbWindow(QOpenGLWidget):
         self.setWindowTitle("K.I.T.T.")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysStackOnTop, cfg.orb_always_on_top)
-        self.setFixedSize(size_px, size_px)
+        self.setFixedSize(orb_px(cfg.orb_scale), orb_px(cfg.orb_scale))
         self.setAcceptDrops(True)
 
         self._sig_state.connect(self._apply_state)
@@ -185,6 +184,28 @@ class OrbWindow(QOpenGLWidget):
             self.show()
         if self._rest is not None:
             self._float(True)
+
+    def set_scale(self, scale: float) -> None:
+        old, new = self.width(), orb_px(scale)
+        if new == old:
+            return
+        self._stop_intro()
+
+        def fit(pos: QPoint) -> QPoint:
+            screen = QGuiApplication.screenAt(pos + QPoint(old // 2, old // 2)) or self.screen()
+            return resized_pos(pos, old, new, screen.availableGeometry())
+
+        pos = fit(self.pos())
+        self.setFixedSize(new, new)
+        if self._home is not None:
+            self._home = fit(self._home)
+        if self._rest is None:
+            self.move(pos)
+            return
+        self._rest = fit(self._rest)
+        self._from = fit(self._from)
+        self._dock_at = dock_pos(QGuiApplication.primaryScreen().geometry(), new)
+        self._dock_step(self._dock_k)
 
     def set_docked(self, on: bool, linger_ms: int = LINGER_MS) -> None:
         self._sig_dock.emit(on, linger_ms)

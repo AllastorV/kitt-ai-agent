@@ -185,7 +185,7 @@ Clean sidebar layout grouped into short, minimal sections. Options that only app
 3. **Telegram / Google Calendar / Home Assistant**: bot token and allowed user ID, OAuth calendar connect, and Home Assistant URL/token.
 4. **MCP & Tools**: MCP server JSON (`stdio` / HTTP+SSE), OBS WebSocket v5, Blender, After Effects, Premiere Pro, DaVinci Resolve, `yt-dlp`, Everything (`es.exe`), PowerToys Run and Browser CDP port.
 5. **Developer & Services**: GitHub token/default repo, Gmail & Spotify OAuth, Discord webhook (with optional job alerts) and a single selector for Notion, Linear or Todoist.
-6. **Look / Case Lighting / Rules**: orb, taskbar cars, OpenRGB lighting and your editable rules.
+6. **Look / Case Lighting / Rules**: orb and its size, taskbar cars, OpenRGB lighting and your editable rules.
 
 Then press **Ctrl+Alt+K** and talk.
 
@@ -374,6 +374,7 @@ All settings are stored in `%APPDATA%\KITT\config.json` and can be edited in the
 | `enabled_agents` | Antigravity, Claude | Which agent CLIs can receive tasks |
 | `max_concurrent_agents` | `2` | Parallel task limit |
 | `obsidian_vault_path` | empty | Vault for context and memory |
+| `orb_visible`, `orb_always_on_top`, `orb_scale` | on, on, `1.0` | Desktop orb and its size (0.5 to 2.0) |
 | `pet_enabled`, `pet_mode`, `pet_scale`, `pet_speed`, `pet_fights` | on, both, 1.0, 1.0, normal | Taskbar pets |
 | `openrgb_enabled`, `openrgb_host`, `openrgb_port` | on, `127.0.0.1`, `6742` | PC lighting |
 | `morning_brief_enabled` | on | Short brief on the first start of the day |

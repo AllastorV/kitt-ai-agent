@@ -104,6 +104,7 @@ class KittConfig:
     party_rgb_max_brightness: int = 100
     orb_visible: bool = True
     orb_always_on_top: bool = True
+    orb_scale: float = 1.0
     agy_path: str = str(Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe")
     claude_path: str = "claude"
     codex_path: str = "codex"

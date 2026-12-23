@@ -215,6 +215,8 @@ EN: dict[str, str] = {
     "Günün ilk açılışında sabah özeti ver": "Give a morning brief on the first start of the day",
     "Masaüstünde Orb görünür": "Show the orb on the desktop",
     "Her zaman üstte": "Always on top",
+    "Orb Boyutu:": "Orb Size:",
+    "%{n}": "{n}%",
     "Görev çubuğunda K.I.T.T. ve K.A.R.R. arabaları": "K.I.T.T. and K.A.R.R. cars on the taskbar",
     "İkisi (kavga eder)": "Both (they fight)",
     "O anki kişiliğe göre tek araba": "Single car following the current persona",
