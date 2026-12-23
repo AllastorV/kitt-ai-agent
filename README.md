@@ -56,7 +56,7 @@ Press the mic hotkey and speak; after five quiet seconds the mic closes by itsel
 
 An open-source Windows desktop control agent: K.I.T.T. reads the active window's UI Automation tree locally, numbers clickable controls without overlapping badges, highlights targets before acting, asks for confirmation on sensitive actions, and shows a multi-monitor DPI-aware control frame with instant **Esc** stop. Click, double-click, right-click, hover, drag, scroll, type, paste without losing your clipboard, point without clicking, arrange windows or run saved routines — locally by voice or text.
 
-<img src="media/demo-pc-control.gif" alt="K.I.T.T. numbers UI controls on screen, asks before clicking Settings, points to Export, and types Release v2 while showing the red control border" width="100%">
+<img src="media/demo-pc-control.gif" alt="K.I.T.T. works in a background window with its own labelled cursor while the user types in another one; the orb docks at the top, and K.I.T.T. asks before pressing Delete" width="100%">
 
 ### Hand work to your coding agents
 
@@ -176,7 +176,7 @@ or double-click `run_kitt.bat` to start without a console window.
 
 Right-click the tray icon or the orb and open **Settings**.
 
-<img src="media/settings.png" alt="The settings window" width="520">
+<img src="media/settings.png" alt="The settings window on the Assistant page" width="860">
 
 Clean sidebar layout grouped into short, minimal sections. Options that only apply when a feature is active (Ollama host/model, taskbar pets, case lighting, Everything path, Notion/Linear/Todoist) stay hidden until selected, and every secret entered here is encrypted locally with Windows DPAPI.
 
