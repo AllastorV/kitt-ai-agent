@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -14,9 +15,14 @@ from typing import Any, Callable
 from kitt.core.file_tools import FileTools, MAX_RESULTS, _SKIP, pattern_of
 from kitt.core.i18n import t
 from kitt.core.obs import ws_connect, ws_recv_text, ws_send_text
+from kitt.core.screen_control import Win32Input, parse_combo
 from kitt.core.windows import fold
 
 EVERYTHING_ACTIONS = frozenset({"everything_find"})
+POWERTOYS_ACTIONS = frozenset({"powertoys_run"})
+POWERTOYS_EVENT = r"Local\PowerToysRunInvokeEvent-30f26ad7-d36d-4c0e-ab02-68bb5ff3c4ab"
+POWERTOYS_TITLE = "PowerToys Run"
+POWERTOYS_WAIT_S = 3.0
 CDP_ACTIONS = frozenset({"cdp_tabs", "cdp_switch", "cdp_read", "cdp_fill"})
 _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
@@ -122,6 +128,85 @@ class EverythingTool:
         if not hits:
             return True, t("\"{q}\" için dosya bulamadım.", q=q)
         return True, t("{n} dosya buldum: {list}.", n=len(hits), list=self.files._listing(hits))
+
+
+class PowerToysLauncher:
+    def __init__(self, event: str = POWERTOYS_EVENT, title: str = POWERTOYS_TITLE, keyboard: Any = None) -> None:
+        self._event = event
+        self._title = title
+        self._keyboard = keyboard or Win32Input()
+
+    def _signal(self, fire: bool) -> bool:
+        if sys.platform != "win32":
+            return False
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenEventW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+        kernel32.OpenEventW.restype = ctypes.c_void_p
+        kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenEventW(0x0002, 0, self._event)
+        if not handle:
+            return False
+        try:
+            return bool(kernel32.SetEvent(handle)) if fire else True
+        finally:
+            kernel32.CloseHandle(handle)
+
+    def running(self) -> bool:
+        return self._signal(False)
+
+    def show(self) -> bool:
+        return self._signal(True)
+
+    def focused(self) -> bool:
+        user32 = ctypes.WinDLL("user32")
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        text = ctypes.create_unicode_buffer(64)
+        user32.GetWindowTextW(user32.GetForegroundWindow(), text, 64)
+        return text.value == self._title
+
+    def clear(self) -> None:
+        self._keyboard.keys(parse_combo("ctrl+a"))
+
+    def type_char(self, char: str) -> None:
+        self._keyboard.type_text(char)
+
+
+class PowerToysRunTool:
+    def __init__(self, launcher: Any = None, wait_s: float = POWERTOYS_WAIT_S) -> None:
+        self._launcher = launcher or PowerToysLauncher()
+        self._wait_s = wait_s
+
+    @property
+    def actions(self) -> frozenset[str]:
+        return POWERTOYS_ACTIONS
+
+    def describe(self, action: str, arg: str) -> str:
+        return ""
+
+    def available(self) -> bool:
+        return self._launcher.running()
+
+    def run(self, action: str, arg: str) -> tuple[bool, str]:
+        query = " ".join("".join(c if c.isprintable() else " " for c in arg or "").split())
+        if not query:
+            return False, t("Ne arayayım?")
+        if not self._launcher.running():
+            return False, t("PowerToys Run çalışmıyor. PowerToys'u açıp PowerToys Run'ı etkinleştir.")
+        if not self._launcher.focused():
+            self._launcher.show()
+            deadline = time.monotonic() + self._wait_s
+            while not self._launcher.focused():
+                if time.monotonic() >= deadline:
+                    return False, t("PowerToys Run penceresi açılmadı.")
+                time.sleep(0.05)
+        self._launcher.clear()
+        for char in query:
+            if not self._launcher.focused():
+                return False, t("PowerToys Run penceresi kapandı, aramayı yazamadım.")
+            self._launcher.type_char(char)
+        return True, t("PowerToys Run'da \"{q}\" araması açık.", q=query)
 
 
 def default_cdp_eval(ws_url: str, expression: str, timeout: float = 5.0) -> Any:

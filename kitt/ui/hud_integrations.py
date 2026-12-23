@@ -11,7 +11,7 @@ from kitt.ui.hud_tools import _Panel
 
 
 class IntegrationsView(_Panel):
-    panel_height = 420
+    panel_height = 456
 
     def __init__(self, parent) -> None:
         super().__init__(parent)
@@ -213,7 +213,7 @@ class IntegrationsView(_Panel):
             y += 20
             cols = 2
             cw = (w - 30) / cols
-            for idx, svc in enumerate(self._services[:10]):
+            for idx, svc in enumerate(self._services[:12]):
                 col = idx % cols
                 row = idx // cols
                 rx = 12 + col * (cw + 6)
@@ -266,7 +266,7 @@ class IntegrationsView(_Panel):
                 else:
                     pill = QRectF(rx + cw - 36, ry + 5, 30, 15)
                     self._draw_pill(p, pill, t("AÇIK") if enabled else t("KAPALI"), enabled, a)
-            y += ((min(len(self._services), 10) + 1) // 2) * 30 + 8
+            y += ((min(len(self._services), 12) + 1) // 2) * 30 + 8
 
         drawer_group = self._find_service(self._expanded) if self._expanded else None
         if drawer_group is not None:

@@ -65,6 +65,7 @@ _WITH_NAME = {
     "discord_send": "Discord mesajı gönderiliyor…",
     "tasks_external_add": "Görev ekleniyor: {name}…",
     "everything_find": "Hızlı aranıyor: {name}…",
+    "powertoys_run": "Hızlı aranıyor: {name}…",
     "cdp_switch": "Sekmeye geçiliyor: {name}…",
     "cdp_read": "Sayfa okunuyor: {name}…",
     "cdp_fill": "Form dolduruluyor: {name}…",
@@ -118,7 +119,7 @@ _STATUS_ACTIONS = {
     "Bakıyor…": ("look_screen", "screen_look", "screenshot_save", "list_windows", "window_list", "expect", "cdp_read"),
     "Bekliyor…": ("wait", "wait_for"),
     "Açıyor…": ("open_app", "tabs_open"),
-    "Arıyor…": ("file_find", "everything_find", "media_find", "youtube_search", "gmail_search"),
+    "Arıyor…": ("file_find", "everything_find", "powertoys_run", "media_find", "youtube_search", "gmail_search"),
 }
 _ACTION_STATUS = {action: text for text, actions in _STATUS_ACTIONS.items() for action in actions}
 _STATE_STATUS = {

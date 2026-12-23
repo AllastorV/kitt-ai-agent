@@ -413,13 +413,17 @@ class SettingsDialog(QDialog):
         f_obs.addRow(t("Host / Port:"), obs_row)
         f_obs.addRow(t("WebSocket Şifresi:"), self._txt_obs_pass)
 
-        f_create = self._group(v, t("Yaratıcı & Windows Araçları"))
+        f_create = self._group(v, t("Yaratıcı & Windows Araçları").replace("&", "&&"))
         self._txt_blender = QLineEdit(cfg.blender_path)
         self._txt_blender.setPlaceholderText("blender.exe")
         self._txt_aerender = QLineEdit(cfg.aerender_path)
         self._txt_aerender.setPlaceholderText("aerender.exe")
         self._txt_premiere = QLineEdit(cfg.premiere_path)
         self._txt_premiere.setPlaceholderText("Adobe Premiere Pro.exe")
+        self._txt_resolve = QLineEdit(cfg.resolve_path)
+        self._txt_resolve.setPlaceholderText("Resolve.exe")
+        self._chk_powertoys = QCheckBox(t("PowerToys Run araması"))
+        self._chk_powertoys.setChecked(cfg.powertoys_enabled)
         self._chk_everything = QCheckBox(t("Everything (es.exe) hızlı dosya araması"))
         self._chk_everything.setChecked(cfg.everything_enabled)
         self._txt_everything = QLineEdit(cfg.everything_path)
@@ -430,9 +434,11 @@ class SettingsDialog(QDialog):
         f_create.addRow("Blender:", self._exe_row(self._txt_blender, "Blender"))
         f_create.addRow("After Effects:", self._exe_row(self._txt_aerender, "After Effects"))
         f_create.addRow("Premiere Pro:", self._exe_row(self._txt_premiere, "Premiere Pro"))
+        f_create.addRow("DaVinci Resolve:", self._exe_row(self._txt_resolve, "DaVinci Resolve"))
         f_create.addRow("", self._chk_everything)
         es_rows = [self._row(f_create, "Everything:", self._exe_row(self._txt_everything, "Everything"))]
         self._bind(self._chk_everything, f_create, es_rows)
+        f_create.addRow("", self._chk_powertoys)
         f_create.addRow(t("Tarayıcı CDP Portu:"), self._spn_cdp)
         self._add_page(t("MCP & Araçlar"), page)
 
@@ -955,6 +961,7 @@ class SettingsDialog(QDialog):
             blender_path=self._txt_blender.text().strip(),
             aerender_path=self._txt_aerender.text().strip(),
             premiere_path=self._txt_premiere.text().strip(),
+            resolve_path=self._txt_resolve.text().strip(),
             github_repo=self._txt_gh_repo.text().strip(),
             github_token=self._txt_gh_token.text().strip(),
             spotify_client_id=self._txt_sp_id.text().strip(),
@@ -968,6 +975,7 @@ class SettingsDialog(QDialog):
             todoist_token=self._txt_todoist_tok.text().strip(),
             everything_enabled=self._chk_everything.isChecked(),
             everything_path=self._txt_everything.text().strip(),
+            powertoys_enabled=self._chk_powertoys.isChecked(),
             cdp_port=int(self._spn_cdp.value()),
         )
         self._cfg = updated

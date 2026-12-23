@@ -118,6 +118,7 @@ class KittConfig:
     blender_path: str = ""
     aerender_path: str = ""
     premiere_path: str = ""
+    resolve_path: str = ""
     github_repo: str = ""
     github_token: str = ""
     spotify_client_id: str = ""
@@ -131,6 +132,7 @@ class KittConfig:
     todoist_token: str = ""
     everything_enabled: bool = True
     everything_path: str = ""
+    powertoys_enabled: bool = True
     cdp_port: int = 9222
     disabled_services: list[str] = field(default_factory=list)
 

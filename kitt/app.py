@@ -37,7 +37,7 @@ from kitt.core.input_guard import InputGuard, KeyCounter, Win32Probe
 from kitt.core.own_input import default_own_input
 from kitt.core.ui_tree import UiReader, default_tree
 from kitt.core.verify import ClickCheck, grab_region
-from kitt.core.app_api import PhotoshopTool, ResolveTool
+from kitt.core.app_api import PhotoshopTool, ResolveTool, connect_resolve
 from kitt.core.browser import BrowserTool
 from kitt.core.creative_tools import AdobeTool, BlenderTool, YtDlpTool
 from kitt.core.dev_tools import DiscordTool, ExternalTasksTool, GitHubTool, GmailTool, SpotifyTool
@@ -46,7 +46,7 @@ from kitt.core.jobs import JobBoard
 from kitt.core.mcp_client import McpTool
 from kitt.core.media import MediaFinder, MediaTool
 from kitt.core.obs import ObsTool
-from kitt.core.windows_tools import BrowserCdpTool, EverythingSearch, EverythingTool
+from kitt.core.windows_tools import BrowserCdpTool, EverythingSearch, EverythingTool, PowerToysRunTool
 from kitt.core.task_inbox import TaskInbox
 from kitt.core.step_labels import is_pointer_action, pointer_status, step_label
 from kitt.core.screen_control import ScreenControl, Win32Input
@@ -117,6 +117,7 @@ def _setup_logging() -> None:
 
 APP_ICON = Path(__file__).resolve().parent.parent / "assets" / "kitt.ico"
 POINTER_LEAD_S = 0.18
+CREATIVE_SERVICES = ("blender", "adobe", "resolve", "ytdlp")
 
 
 def _build_tray_icon() -> QIcon:
@@ -198,6 +199,7 @@ class KittApplication:
             lambda: self._is_service_enabled("everything"),
             lambda: self.cfg.everything_path,
         )
+        self.powertoys = PowerToysRunTool()
         self.files = FileTools(fast_find=self.everything.search)
         self.mcp = McpTool(lambda: self.cfg.mcp_servers, is_enabled=self._is_service_enabled)
         self.obs = ObsTool(lambda: (self.cfg.obs_host, self.cfg.obs_port, self.cfg.obs_password))
@@ -238,7 +240,7 @@ class KittApplication:
                 self.files,
                 self.jobs,
                 BrowserTool(self._open_target),
-                ResolveTool(self.files, self.jobs, segments=self.stt.segments),
+                ResolveTool(self.files, self.jobs, connect=lambda: connect_resolve(self.cfg.resolve_path), segments=self.stt.segments),
                 PhotoshopTool(self.files, self.jobs),
                 MediaTool(self.files, self.jobs, MediaFinder(lambda path, q: self._look_at(Path(path), q)), self.stt.segments),
                 self.mcp,
@@ -252,6 +254,7 @@ class KittApplication:
                 self.discord,
                 self.ext_tasks,
                 EverythingTool(self.files, self.everything),
+                self.powertoys,
                 self.cdp,
             ],
         )
@@ -399,11 +402,13 @@ class KittApplication:
         disabled = set(self.cfg.disabled_services)
         if service_id == "everything":
             return bool(self.cfg.everything_enabled) and "everything" not in disabled
+        if service_id == "powertoys":
+            return bool(self.cfg.powertoys_enabled) and "powertoys" not in disabled
         if service_id.startswith("mcp:"):
             return "mcp" not in disabled and service_id not in disabled
         if service_id.startswith("tasks:"):
             return "tasks" not in disabled and service_id not in disabled
-        if service_id in ("blender", "adobe", "ytdlp"):
+        if service_id in CREATIVE_SERVICES:
             return "creative" not in disabled and service_id not in disabled
         return service_id not in disabled
 
@@ -426,7 +431,7 @@ class KittApplication:
                     disabled.add(sub)
         elif service_id == "creative:*":
             disabled.discard("creative")
-            for sub in ("blender", "adobe", "ytdlp"):
+            for sub in CREATIVE_SERVICES:
                 if enabled:
                     disabled.discard(sub)
                 else:
@@ -434,11 +439,13 @@ class KittApplication:
         else:
             if service_id == "everything":
                 self.cfg.everything_enabled = enabled
+            if service_id == "powertoys":
+                self.cfg.powertoys_enabled = enabled
             if service_id.startswith("mcp:") and enabled:
                 disabled.discard("mcp")
             if service_id.startswith("tasks:") and enabled:
                 disabled.discard("tasks")
-            if service_id in ("blender", "adobe", "ytdlp") and enabled:
+            if service_id in CREATIVE_SERVICES and enabled:
                 disabled.discard("creative")
             if enabled:
                 disabled.discard(service_id)
@@ -512,6 +519,13 @@ class KittApplication:
                 "detail": Path(self.cfg.aerender_path or self.cfg.premiere_path).name if (self.cfg.aerender_path or self.cfg.premiere_path) else t("Otomatik"),
             },
             {
+                "id": "resolve",
+                "name": "DaVinci Resolve",
+                "active": self._is_service_enabled("resolve"),
+                "enabled": self._is_service_enabled("resolve"),
+                "detail": Path(self.cfg.resolve_path).name if self.cfg.resolve_path else t("Otomatik"),
+            },
+            {
                 "id": "ytdlp",
                 "name": "yt-dlp",
                 "active": self._is_service_enabled("ytdlp"),
@@ -527,6 +541,7 @@ class KittApplication:
         sp_en = self._is_service_enabled("spotify")
         dc_en = self._is_service_enabled("discord")
         ev_en = self._is_service_enabled("everything")
+        pt_en = self._is_service_enabled("powertoys")
         cdp_en = self._is_service_enabled("cdp")
         services = [
             {
@@ -563,6 +578,7 @@ class KittApplication:
                 "children": task_children,
             },
             {"id": "everything", "name": "Everything", "active": (bool(self.everything.available()) if hasattr(self, "everything") else False) and ev_en, "enabled": ev_en, "detail": ""},
+            {"id": "powertoys", "name": "PowerToys Run", "active": pt_en and hasattr(self, "powertoys") and self.powertoys.available(), "enabled": pt_en, "detail": ""},
             {"id": "cdp", "name": "Browser CDP", "active": bool(self.cfg.cdp_port) and cdp_en, "enabled": cdp_en, "detail": f":{self.cfg.cdp_port}"},
         ]
         return json.dumps({"services": services}, ensure_ascii=False)

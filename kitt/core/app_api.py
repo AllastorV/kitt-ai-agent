@@ -26,13 +26,16 @@ class AppMissing(RuntimeError):
     pass
 
 
-def connect_resolve() -> Any:
+def connect_resolve(configured: str = "") -> Any:
     if sys.platform != "win32":
         raise AppMissing("resolve")
     program_data = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
     modules = Path(program_data) / "Blackmagic Design" / "DaVinci Resolve" / "Support" / "Developer" / "Scripting" / "Modules"
     lib = Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Blackmagic Design" / "DaVinci Resolve" / "fusionscript.dll"
     os.environ.setdefault("RESOLVE_SCRIPT_API", str(modules.parent))
+    custom = Path(configured).parent / "fusionscript.dll" if configured else None
+    if custom is not None and custom.is_file():
+        os.environ["RESOLVE_SCRIPT_LIB"] = str(custom)
     os.environ.setdefault("RESOLVE_SCRIPT_LIB", str(lib))
     if str(modules) not in sys.path:
         sys.path.append(str(modules))

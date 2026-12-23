@@ -98,7 +98,7 @@ K.I.T.T. and K.A.R.R. drive along your taskbar, show off, pick fights and react 
 | **Remote control** | Talk to it from your phone over Telegram, by text or voice message. |
 | **Own mouse and keyboard** | K.I.T.T. clicks, types, scrolls and takes screenshots in a background window with its own on-screen cursor and a live status tag, while your mouse, keyboard and focus stay with you. |
 | **Desktop control** | UI Automation clicks, numbered control badges, point-without-clicking, double/right click, hover, drag, safe clipboard paste, browser & text shortcuts, window tiling, multi-monitor DPI overlay, risk-based approvals, Esc emergency stop and screenshots. |
-| **MCP & 3rd-party tools** | Built-in MCP client (stdio & HTTP/SSE), OBS Studio, Blender, After Effects, Premiere Pro, `yt-dlp`, GitHub, Gmail, Spotify, Discord, Notion/Linear/Todoist, Everything (`es.exe`) fast search and Browser CDP — with mandatory user approval before outbound sends or writes. |
+| **MCP & 3rd-party tools** | Built-in MCP client (stdio & HTTP/SSE), OBS Studio, Blender, After Effects, Premiere Pro, DaVinci Resolve, `yt-dlp`, GitHub, Gmail, Spotify, Discord, Notion/Linear/Todoist, Everything (`es.exe`) fast search, PowerToys Run and Browser CDP — with mandatory user approval before outbound sends or writes. |
 | **Encrypted local keys** | Tokens, passwords, webhooks, OAuth tokens/client JSONs and MCP secrets are encrypted at rest with Windows DPAPI (bound to your Windows user account). |
 | **Modes** | Focus mode (holds notifications), party mode (audio-reactive lights), Turbo Boost and an idle scanner. |
 | **PC lighting** | Syncs your case lights through OpenRGB. |
@@ -183,7 +183,7 @@ Clean sidebar layout grouped into short, minimal sections. Options that only app
 1. **General / Voice / Assistant**: language, your name, captions, hotkeys, reference voice, silent mode, wake/quips, morning brief and idle scanner.
 2. **Brain / Agents**: manager brain (`antigravity`, `claude`, `anthropic`, `codex`, `ollama`), speed options, enabled coding agents, concurrency limit and Obsidian vault.
 3. **Telegram / Google Calendar / Home Assistant**: bot token and allowed user ID, OAuth calendar connect, and Home Assistant URL/token.
-4. **MCP & Tools**: MCP server JSON (`stdio` / HTTP+SSE), OBS WebSocket v5, Blender, After Effects, Premiere Pro, `yt-dlp`, Everything (`es.exe`) and Browser CDP port.
+4. **MCP & Tools**: MCP server JSON (`stdio` / HTTP+SSE), OBS WebSocket v5, Blender, After Effects, Premiere Pro, DaVinci Resolve, `yt-dlp`, Everything (`es.exe`), PowerToys Run and Browser CDP port.
 5. **Developer & Services**: GitHub token/default repo, Gmail & Spotify OAuth, Discord webhook (with optional job alerts) and a single selector for Notion, Linear or Todoist.
 6. **Look / Case Lighting / Rules**: orb, taskbar cars, OpenRGB lighting and your editable rules.
 
@@ -227,6 +227,7 @@ Then press **Ctrl+Alt+K** and talk.
 | "Draft an email to Alex about the release." / "Send a message to Discord." | Prepares the message and waits for your explicit spoken or written approval before creating or sending. |
 | "What's playing on Spotify?" / "Play Lo-Fi on Spotify." | Reads or controls Spotify playback and queues tracks. |
 | "Add a task in Notion / Linear / Todoist." | Shows the draft task and creates it only after you explicitly confirm. |
+| "Search for invoice in PowerToys Run." | Opens PowerToys Run with the search typed in; you pick the result. |
 | "Find invoice.pdf with Everything." / "Show browser tabs." / "List MCP servers." | Runs instant Everything (`es.exe`) search, inspects Chromium CDP tabs or queries connected MCP servers. |
 
 ## Modes
@@ -268,7 +269,7 @@ Drag any files or folders onto the orb. They are added to the conversation conte
 | **Notes** | Shows a note from your Obsidian vault, or adds a quick note to `K.I.T.T. Notes.md`. |
 | **Network** | Live download and upload speed chart and the downloads in progress. |
 | **Calendar** | Google Calendar for today, tomorrow or the week: segmented date, countdown to the next event, a 07:00 to 23:00 timeline, a seven-day strip and the event list. Deleting asks for a click on **DELETE?**. |
-| **Services** | Interactive toggle board for MCP servers, OBS Studio, Creative tools, GitHub, Gmail, Spotify, Discord, Tasks (Notion/Linear/Todoist), Everything and Browser CDP — click any card to toggle it on/off, or click grouped cards (**MCP**, **Creative**, **Tasks**) to open their sub-list and toggle individual servers or tools. |
+| **Services** | Interactive toggle board for MCP servers, OBS Studio, Creative tools, GitHub, Gmail, Spotify, Discord, Tasks (Notion/Linear/Todoist), Everything, PowerToys Run and Browser CDP — click any card to toggle it on/off, or click grouped cards (**MCP**, **Creative**, **Tasks**) to open their sub-list and toggle individual servers or tools. |
 
 Layouts: `right`, `left`, `top`, `bottom`, `center`. Positions: `top_right`, `bottom_right`, `top_left`, `bottom_left`, `center`, `top_center`, `bottom_center`. Sizes: `small`, `medium`, `large`.
 
@@ -317,9 +318,9 @@ Configure integrations in **Settings › MCP & Tools** and **Settings › Develo
 |---|---|---|
 | **MCP Client** | Stdio & Streamable HTTP/SSE servers | List configured servers, inspect tool schemas and invoke tools (`mcp_servers`, `mcp_tools`, `mcp_call`). |
 | **OBS Studio** | OBS WebSocket v5 (pure stdlib) | Check status, start/stop recording, switch scenes and save the replay buffer. |
-| **Creative Tools** | Blender, After Effects, Premiere Pro, `yt-dlp` | Background Blender renders/exports/camera switching, After Effects renders & scripts, Premiere Pro project open/backup, and `yt-dlp` video/audio downloads & scene cuts. |
+| **Creative Tools** | Blender, After Effects, Premiere Pro, DaVinci Resolve, `yt-dlp` | Background Blender renders/exports/camera switching, After Effects renders & scripts, Premiere Pro project open/backup, DaVinci Resolve media import, timelines, LUTs, silence cuts and renders, and `yt-dlp` video/audio downloads & scene cuts. |
 | **Developer & Daily** | GitHub, Gmail, Spotify, Discord, Notion, Linear, Todoist | PRs/issues/CI runs/releases, unread/search/draft/send mail, Spotify playback & playlists, Discord webhooks & job alerts, and reading/adding tasks. |
-| **Windows Power Tools** | Everything (`es.exe`), Browser CDP | Instant local file search (also speeds up normal file queries) and Chromium tab listing, switching, reading and form filling via `--remote-debugging-port`. |
+| **Windows Power Tools** | Everything (`es.exe`), PowerToys Run, Browser CDP | Instant local file search (also speeds up normal file queries), PowerToys Run searches by voice and Chromium tab listing, switching, reading and form filling via `--remote-debugging-port`. |
 
 > [!IMPORTANT]
 > **Mandatory approval before outbound actions:** K.I.T.T. never sends emails (`gmail_send`), saves drafts (`gmail_draft`), posts to Discord (`discord_send`), publishes GitHub releases (`gh_release`), adds Notion/Linear/Todoist tasks (`tasks_external_add`), fills browser forms (`cdp_fill`) or runs mutating MCP calls (`mcp_call`) on its own. It always prepares the preview and waits for your explicit spoken or written confirmation.
@@ -380,11 +381,11 @@ All settings are stored in `%APPDATA%\KITT\config.json` and can be edited in the
 | `google_calendar_id` | `primary` | Calendar to read and write |
 | `mcp_servers` | `{}` | Stdio / HTTP+SSE MCP server definitions (env & header secrets DPAPI-encrypted) |
 | `obs_host`, `obs_port`, `obs_password` | `127.0.0.1`, `4455`, empty | OBS Studio WebSocket v5 connection |
-| `blender_path`, `ae_path`, `premiere_path`, `ytdlp_path` | auto-detected | Creative tool executables |
+| `blender_path`, `aerender_path`, `premiere_path`, `resolve_path` | auto-detected | Creative tool executables |
 | `github_token`, `github_default_repo` | empty | GitHub PAT fallback (`gh` CLI used if available) and default `owner/repo` |
 | `spotify_client_id`, `discord_webhook`, `discord_notify_jobs` | empty, empty, off | Spotify OAuth app ID, Discord webhook and job alerts |
 | `notion_token`, `notion_database_id`, `linear_api_key`, `linear_team_id`, `todoist_token` | empty | External task tracker credentials (DPAPI-encrypted) |
-| `everything_enabled`, `everything_path`, `cdp_port` | on, auto, `9222` | Everything (`es.exe`) search and Chromium remote debugging port |
+| `everything_enabled`, `everything_path`, `powertoys_enabled`, `cdp_port` | on, auto, on, `9222` | Everything (`es.exe`) search, PowerToys Run search and Chromium remote debugging port |
 
 Your own rules live in `%APPDATA%\KITT\rules.md`, one per line.
 
